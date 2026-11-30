@@ -191,6 +191,7 @@ struct LongCaptureAppendDiagnostics {
 struct LongCaptureOverlapMatch {
     let overlapHeight: Int
     let confidence: Double
+    var supportsColorComparison = false
     var footerHeight: Int = 0
 }
 

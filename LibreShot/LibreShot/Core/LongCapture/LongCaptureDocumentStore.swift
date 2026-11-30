@@ -323,7 +323,8 @@ final class LongCaptureDocumentStore {
     /// Compare a covered document interval without constructing the full image.
     /// Nil means invalid range/format/I/O; -1 means all requested rows are equal.
     func firstDifferentRow(from image: CGImage, documentStart: Int, imageStart: Int,
-                           rowCount: Int, columns: [Int]? = nil, normalizeInput: Bool = false) -> Int? {
+                           rowCount: Int, columns: [Int]? = nil, normalizeInput: Bool = false,
+                           compare: ((UnsafePointer<UInt8>, UnsafePointer<UInt8>, Range<Int>, Int) -> Bool)? = nil) -> Int? {
         let (imageEnd, imageOverflow) = imageStart.addingReportingOverflow(rowCount)
         let (documentEnd, documentOverflow) = documentStart.addingReportingOverflow(rowCount)
         guard rowCount > 0, imageStart >= 0, documentStart >= 0,
@@ -376,7 +377,9 @@ final class LongCaptureDocumentStore {
                         let a = pointer + (imageStart + (y - documentStart)) * incoming.row
                         let b = storedPointer + (y - strip.yOffset) * strip.bytesPerRow
                         for range in byteRanges {
-                            if memcmp(a + range.lowerBound, b + range.lowerBound, range.count) != 0 { return y }
+                            if let compare {
+                                if !compare(a, b, range, imageStart + (y - documentStart)) { return y }
+                            } else if memcmp(a + range.lowerBound, b + range.lowerBound, range.count) != 0 { return y }
                         }
                     }
                     return nil

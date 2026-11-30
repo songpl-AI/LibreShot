@@ -328,7 +328,9 @@ final class LongCaptureOverlapMatcher {
         lastDiagnostics.confidence = 1 - best.error
         lastDiagnostics.outcome = "matched"
         return LongCaptureOverlapMatch(overlapHeight: height - best.shift,
-                                       confidence: 1 - best.error, footerHeight: footer)
+                                       confidence: 1 - best.error,
+                                       supportsColorComparison: best.error < 0.03 && lastBodyBandSupport[best.shift, default: 0] >= 2,
+                                       footerHeight: footer)
     }
 
     /// Propose original-row displacements independently from four body bands.

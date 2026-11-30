@@ -12,6 +12,7 @@ xcrun swiftc "${task_flags[@]}" \
   LibreShot/LibreShot/Core/LongCapture/LongCaptureOverlapMatcher.swift \
   LibreShot/LibreShot/Core/LongCapture/LongCaptureImageSampling.swift \
   LibreShot/LibreShot/Core/LongCapture/LongCaptureSeamVerifier.swift \
+  LibreShot/LibreShot/Core/LongCapture/LongCaptureMotionEvidence.swift \
   LibreShot/LibreShot/Core/LongCapture/LongCaptureFrameSettlement.swift \
   LibreShot/LibreShot/Core/LongCapture/LongCaptureInitialFrameSource.swift \
   tests/LongCaptureInitialBaselineChecks.swift -o "$task_directory/checks"

@@ -9,6 +9,7 @@ xcrun swiftc -parse-as-library -O \
   LibreShot/LibreShot/Core/LongCapture/LongCaptureOverlapMatcher.swift \
   LibreShot/LibreShot/Core/LongCapture/LongCaptureDocumentStore.swift \
   LibreShot/LibreShot/Core/LongCapture/LongCaptureSeamVerifier.swift \
+  LibreShot/LibreShot/Core/LongCapture/LongCaptureMotionEvidence.swift \
   LibreShot/LibreShot/Core/LongCapture/LongCaptureEngine.swift \
   tests/LongCaptureSeamChecks.swift -framework AppKit -o "$task_directory/checks"
 "$task_directory/checks"

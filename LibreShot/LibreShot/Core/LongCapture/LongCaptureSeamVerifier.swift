@@ -8,12 +8,14 @@ enum LongCaptureSeamVerifier {
     struct MovingBody {
         let firstRow: Int
         let columns: [Int]
+        var allowsColorComparison = false
 
         func including(_ other: Self) -> Self {
             // Once a row or column has moved, keep checking it even if it
             // happens to look stationary in the next pair of observations.
             let movingColumns = columns == other.columns ? columns : Set(columns).union(other.columns).sorted()
-            return Self(firstRow: min(firstRow, other.firstRow), columns: movingColumns)
+            return Self(firstRow: min(firstRow, other.firstRow), columns: movingColumns,
+                        allowsColorComparison: allowsColorComparison || other.allowsColorComparison)
         }
     }
 
@@ -139,27 +141,38 @@ enum LongCaptureSeamVerifier {
         // A transient caret can appear twice in aligned frames: its old location
         // translated into the overlap, and its new screen location. Check each
         // connected patch rather than treating that distance as a giant repaint.
-        var remaining = Set(changed.map { $0.y * a.width + $0.x })
+        guard hasSmallRedraws(changed.map { $0.y * a.width + $0.x }, width: a.width) else { return nil }
+        return MovingBody(firstRow: firstDocumentRow, columns: columns)
+    }
+
+    static func hasSmallRedraws(_ changed: [Int], width: Int, includingDiagonals: Bool = false) -> Bool {
+        var remaining = Set(changed)
         var components = 0
         while let first = remaining.first {
             components += 1
-            guard components <= 2 else { return nil }
+            guard components <= 2 else { return false }
             remaining.remove(first)
             var queue = [first], index = 0
-            var minX = first % a.width, maxX = minX
-            var minY = first / a.width, maxY = minY
+            var minX = first % width, maxX = minX
+            var minY = first / width, maxY = minY
             while index < queue.count {
                 let point = queue[index]; index += 1
-                let x = point % a.width, y = point / a.width
+                let x = point % width, y = point / width
                 minX = min(minX, x); maxX = max(maxX, x)
                 minY = min(minY, y); maxY = max(maxY, y)
-                guard maxX - minX < 64, maxY - minY < 64 else { return nil }
-                var neighbors = [point - a.width, point + a.width]
-                if x > 0 { neighbors.append(point - 1) }
-                if x < a.width - 1 { neighbors.append(point + 1) }
+                guard maxX - minX < 64, maxY - minY < 64 else { return false }
+                var neighbors = [point - width, point + width]
+                if x > 0 {
+                    neighbors.append(point - 1)
+                    if includingDiagonals { neighbors.append(contentsOf: [point - width - 1, point + width - 1]) }
+                }
+                if x < width - 1 {
+                    neighbors.append(point + 1)
+                    if includingDiagonals { neighbors.append(contentsOf: [point - width + 1, point + width + 1]) }
+                }
                 for neighbor in neighbors where remaining.remove(neighbor) != nil { queue.append(neighbor) }
             }
         }
-        return MovingBody(firstRow: firstDocumentRow, columns: columns)
+        return true
     }
 }

@@ -111,7 +111,7 @@ final class LongCaptureSession: ObservableObject {
         } catch {
             diagnosticTrace.event("event=finish-ended outcome=\(LongCaptureTrace.errorLabel(error)) elapsedMs=\(diagnosticTrace.elapsed(since: finishStart))")
             var terminalError = error
-            if frames != nil, let warning = Self.retryWarning(for: error), !Task.isCancelled {
+            if let frames, let warning = Self.retryWarning(for: error, independentScroll: frames.independentScrollWarning), !Task.isCancelled {
                 do {
                     try await resumeAfterFailedFinish(warning: warning)
                     return .resumedCapture
@@ -153,10 +153,10 @@ final class LongCaptureSession: ObservableObject {
         }
     }
 
-    private static func retryWarning(for error: Error) -> String? {
+    private static func retryWarning(for error: Error, independentScroll: String?) -> String? {
         switch error {
         case LongCaptureError.incompleteCapture:
-            return "已保留截图内容。请滚回上次接上的位置，再按回车完成。"
+            return independentScroll ?? "已保留截图内容。请滚回上次接上的位置，再按回车完成。"
         case LongCaptureError.unstableFinish:
             return "已保留截图内容。请等画面稳定后，再按回车完成。"
         default:

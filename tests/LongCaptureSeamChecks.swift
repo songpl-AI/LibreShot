@@ -159,6 +159,43 @@ struct LongCaptureSeamChecks {
                        "changed reverse footer \(finalFooter) cannot export a stale accepted footer")
         }
 
+        // Independently known world positions. A revisit must leave the original
+        // pixels in place, even when the same row is drawn a shade differently.
+        let chat = LongCaptureFrameAccumulator(limits: .init(residentDocumentBytes: 0))
+        var reference: [UInt8] = []
+        var frontier = 0
+        for (index, offset) in [0, 109, 235, 109, 43, 182, 324].enumerated() {
+            let frame = scrollingPage(offset: offset, shade: index % 3)
+            let progress = chat.process(frame: .init(image: frame, timestamp: Double(index)))
+            if offset + 480 > frontier {
+                let bytes = frame.dataProvider!.data! as Data
+                reference.append(contentsOf: bytes[((frontier - offset) * 480 * 4)...])
+                frontier = offset + 480
+            }
+            check(progress?.warning == nil && progress?.appendedPixelHeight == frontier,
+                  "slight color drift keeps the correct position at \(offset)")
+        }
+        if let output = try? chat.renderFinalImage().cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            check(samePixels(output, image(reference, height: frontier)),
+                  "returning across stored strips preserves every original output pixel")
+        } else { check(false, "color drift and revisits must produce a complete image") }
+
+        // The page moves 131px but a faint 29px-wide column moves only 79px.
+        // It crosses an initial band boundary. Repeating 52 rows would look plausible.
+        let panes = LongCaptureFrameAccumulator()
+        let first = scrollingPage(offset: 0, shade: 0, paneOffset: 0)
+        _ = panes.process(frame: .init(image: first, timestamp: 0))
+        let conflict = panes.process(frame: .init(image: scrollingPage(offset: 131, shade: 0, paneOffset: 79),
+                                                 timestamp: 1))
+        check(conflict?.warning?.contains("其中一栏") == true && conflict?.appendedPixelHeight == 480,
+              "independent scrolling in a narrow column explains the conflict and keeps the last good height")
+        incomplete(panes, "two independent scroll distances block export")
+        _ = panes.process(frame: .init(image: first, timestamp: 2))
+        let aligned = panes.process(frame: .init(image: scrollingPage(offset: 131, shade: 0, paneOffset: 131),
+                                                timestamp: 3))
+        check(aligned?.warning == nil && aligned?.appendedPixelHeight == 611,
+              "returning to the last good position and scrolling in sync recovers")
+
         let failed = results.filter { ($0["passed"] as? Bool) == false }.count
         let report: [String: Any] = ["suite": "LongCaptureSeamChecks", "assertions": results.count,
                                      "passed": results.count - failed, "failed": failed,
@@ -179,6 +216,27 @@ struct LongCaptureSeamChecks {
         bits ^= bits >> 16; bits &*= 0x7feb352d; bits ^= bits >> 15
         bits &*= 0x846ca68b; bits ^= bits >> 16
         return UInt8(20 + bits % 210)
+    }
+
+    private static func scrollingPage(offset: Int, shade: Int, paneOffset: Int? = nil) -> CGImage {
+        var pixels = [UInt8](repeating: 255, count: 480 * 480 * 4)
+        for y in 0..<480 {
+            for x in 0..<480 {
+                let world = y + offset
+                let tint = (x + y * 5 + shade) % 7 == 0 ? 1 : 0
+                var v = value(x: x, y: world) + UInt8(tint)
+                if let paneOffset, (231..<260).contains(x) {
+                    let row = y + paneOffset
+                    let ink = row % 23 < 8 && value(x: x, y: row) < 110
+                    v = ink ? 151 : 150
+                }
+                let i = (y * 480 + x) * 4
+                pixels[i] = v
+                pixels[i + 1] = v
+                pixels[i + 2] = v
+            }
+        }
+        return image(pixels, height: 480)
     }
 
     private static func fixture(offset: Int, footer: Int, patches: [Patch], useCaptureFormat: Bool = false) -> CGImage {
