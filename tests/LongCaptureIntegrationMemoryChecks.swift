@@ -113,6 +113,22 @@ struct LongCaptureIntegrationMemoryChecks {
         check(revisitTracker.releases == Dictionary(uniqueKeysWithValues: revisitOffsets.indices.map { ($0, 1) }),
               "every raw provider is released exactly once after a revisit session")
 
+        let upperTracker = ProviderTracker()
+        var bidirectional: LongCaptureFrameAccumulator? = LongCaptureFrameAccumulator(limits: spillLimits)
+        let positions = [240, 120, 0, 120, 240, 360]
+        for (index, offset) in positions.enumerated() {
+            let progress = autoreleasepool {
+                bidirectional!.process(frame: .init(image: trackedDocument(offset: offset, id: index, tracker: upperTracker),
+                                                     timestamp: Double(index)))
+            }
+            let retained: Set<Int> = index == 4 ? [0] : (index == 5 ? [5] : [0, index])
+            let released = Dictionary(uniqueKeysWithValues: (0...index).filter { !retained.contains($0) }.map { ($0, 1) })
+            check(progress?.warning == nil && upperTracker.releases == released,
+                  "upper-edge matching releases every obsolete capture buffer at offset \(offset)")
+        }
+        bidirectional = nil
+        check(upperTracker.releases.count == positions.count, "finishing a bidirectional session releases both edges")
+
         // Failed append transactions must remain failures when the same frame
         // repeats. Only returning to the exact accepted frontier restores export.
         var outputLimits = LongCaptureLimits()

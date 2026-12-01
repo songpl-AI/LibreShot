@@ -240,7 +240,7 @@ final class LongCaptureStitcher {
             lastAppendDiagnostics.segmentYOffset = 0
             lastAppendDiagnostics.segmentWidth = first.width
             lastAppendDiagnostics.segmentHeight = first.height
-            upperImage = image
+            upperImage = LongCaptureImageSampling.copyPixels(of: image, maximumBytes: document.limits.maximumFrameBytes)
             frontierImage = image
             return result(accepted: true, appendedPixelHeight: image.height, outcome: "initial-frame")
         }
@@ -483,7 +483,7 @@ final class LongCaptureStitcher {
         footerImage = nextFooter
         totalPixelHeight = height
         acceptedFrameCount += 1
-        upperImage = image
+        upperImage = LongCaptureImageSampling.copyPixels(of: image, maximumBytes: document.limits.maximumFrameBytes)
         revisit = Revisit(image: image, documentOffset: 0, body: upperBody)
         return result(accepted: true, appendedPixelHeight: growth, outcome: "upper-extend", isRevisit: true)
     }
