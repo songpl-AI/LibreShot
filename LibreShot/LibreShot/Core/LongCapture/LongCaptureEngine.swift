@@ -249,11 +249,6 @@ final class LongCaptureStitcher {
             return result(accepted: false, appendedPixelHeight: 0, outcome: "dimension-mismatch")
         }
         let evidence = LongCaptureMotionEvidence(previous: frontierImage, current: image)
-        defer {
-            if lastFailure == .incompleteCapture, evidence.hasConflictingScroll {
-                lastAppendDiagnostics.outcome = "independent-scroll"
-            }
-        }
         let frontierOffset = totalPixelHeight - initialFrameHeight
         var requiredAppendHeight: Int?
         if let revisit {
@@ -287,6 +282,13 @@ final class LongCaptureStitcher {
         let reverse = overlapMatcher.match(previous: image, current: frontierImage)
         lastAppendDiagnostics.forward = forwardDiagnostics
         lastAppendDiagnostics.reverse = overlapMatcher.lastDiagnostics
+        // With no proposed translation the frames remain disconnected. Searching
+        // for a second motion in every column cannot reconnect a missing screen.
+        defer {
+            if lastFailure == .incompleteCapture, forward != nil || reverse != nil, evidence.hasConflictingScroll {
+                lastAppendDiagnostics.outcome = "independent-scroll"
+            }
+        }
         if let requiredAppendHeight, forward.map({ image.height - $0.overlapHeight }) != requiredAppendHeight {
             return result(accepted: false, appendedPixelHeight: 0, outcome: "revisit-frontier-mismatch")
         }

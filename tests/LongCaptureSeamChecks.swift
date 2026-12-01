@@ -196,6 +196,30 @@ struct LongCaptureSeamChecks {
         check(aligned?.warning == nil && aligned?.appendedPixelHeight == 611,
               "returning to the last good position and scrolling in sync recovers")
 
+        // The same clipped curves can be drawn with slightly different edge
+        // coverage. A changed glyph or a moved edge in the same location cannot.
+        let edgeSeed = edgePage(offset: 0, redraw: false)
+        for (name, center, shouldConnect) in [
+            ("antialias coverage of the same contour", [118, 118, 118], true),
+            ("a contour shifted by one full pixel", [210, 210, 210], false),
+            ("a different ink color at the same contour", [110, 125, 110], false)
+        ] {
+            let accumulator = LongCaptureFrameAccumulator()
+            _ = accumulator.process(frame: .init(image: edgeSeed, timestamp: 0))
+            let next = edgePage(offset: 109, redraw: true, center: center)
+            let progress = accumulator.process(frame: .init(image: next, timestamp: 1))
+            if shouldConnect {
+                let first = edgeSeed.dataProvider!.data! as Data
+                let last = next.dataProvider!.data! as Data
+                let reference = Array(first) + last.suffix(109 * 480 * 4)
+                let rendered = try? accumulator.renderFinalImage().cgImage(forProposedRect: nil, context: nil, hints: nil)
+                check(progress?.appendedPixelHeight == 589 && rendered.map { samePixels($0, image(reference, height: 589)) } == true, name)
+            } else {
+                check(progress?.warning != nil && progress?.appendedPixelHeight == 480, name)
+                incomplete(accumulator, name + " must block export")
+            }
+        }
+
         let failed = results.filter { ($0["passed"] as? Bool) == false }.count
         let report: [String: Any] = ["suite": "LongCaptureSeamChecks", "assertions": results.count,
                                      "passed": results.count - failed, "failed": failed,
@@ -237,6 +261,25 @@ struct LongCaptureSeamChecks {
             }
         }
         return image(pixels, height: 480)
+    }
+
+    private static func edgePage(offset: Int, redraw: Bool, center: [Int] = [110, 110, 110]) -> CGImage {
+        let base = scrollingPage(offset: offset, shade: redraw ? 1 : 0)
+        var bytes = Array(base.dataProvider!.data! as Data)
+        for y in 0..<480 {
+            // Curves enter and leave the overlap at independent document rows.
+            let row = y + offset
+            let inset = row % 43
+            guard inset < 12 else { continue }
+            let edge = 210 + (inset * inset) / 24
+            for x in (edge - 4)...(edge + 4) {
+                let i = (y * 480 + x) * 4
+                for c in 0..<3 {
+                    bytes[i + c] = UInt8(x == edge ? center[c] : (x < edge ? 30 : 210))
+                }
+            }
+        }
+        return image(bytes, height: 480)
     }
 
     private static func fixture(offset: Int, footer: Int, patches: [Patch], useCaptureFormat: Bool = false) -> CGImage {

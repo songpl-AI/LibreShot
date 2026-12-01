@@ -2,6 +2,7 @@ import AppKit
 import ScreenCaptureKit
 import CoreMedia
 import OSLog
+import os.lock
 
 final class LongCaptureStreamService: LongCaptureFrameSource, @unchecked Sendable {
     private let outputQueue = DispatchQueue(label: "com.libreshot.long-capture")
@@ -23,7 +24,8 @@ final class LongCaptureStreamService: LongCaptureFrameSource, @unchecked Sendabl
     private var onFrame: ((LongCaptureFrame) -> Void)?
     private var minimumFrameInterval: CFTimeInterval = 0.10
     private(set) var isRunning = false
-    private var isPaused = false
+    private let paused = OSAllocatedUnfairLock(initialState: false)
+    private var isPaused: Bool { paused.withLock { $0 } }
     #if DEBUG
     private var processedFrameCount = 0
     #endif
@@ -116,7 +118,7 @@ final class LongCaptureStreamService: LongCaptureFrameSource, @unchecked Sendabl
             self.region = region
             self.geometry = geometry
             self.onFrame = onFrame
-            self.isPaused = false
+            self.resume()
             self.isRunning = true
             self.streamFrameSequence = 0
             self.previousStreamTimestamp = nil
@@ -129,13 +131,11 @@ final class LongCaptureStreamService: LongCaptureFrameSource, @unchecked Sendabl
     }
     
     func pause() {
-        outputQueue.async { self.isPaused = true }
+        paused.withLock { $0 = true }
     }
     
     func resume() {
-        outputQueue.async {
-            self.isPaused = false
-        }
+        paused.withLock { $0 = false }
     }
     
     /// Stop/drain the live stream, then let the actual finish position settle.
@@ -146,12 +146,14 @@ final class LongCaptureStreamService: LongCaptureFrameSource, @unchecked Sendabl
         await lifecycleGate.acquire()
         do {
             let context = (finalFilter, finalConfiguration)
-            let paused = outputQueue.sync { isPaused }
+            // A busy SCK callback can keep draining incoming samples without
+            // yielding its queue. Stop the producer before waiting on that queue.
+            let wasPaused = isPaused
             await stopUnlocked()
             finalFilter = nil
             finalConfiguration = nil
             try Task.checkCancellation()
-            guard !paused else { await lifecycleGate.release(); return nil }
+            guard !wasPaused else { await lifecycleGate.release(); return nil }
             guard let filter = context.0, let configuration = context.1 else {
                 throw LongCaptureError.noStableFrame
             }

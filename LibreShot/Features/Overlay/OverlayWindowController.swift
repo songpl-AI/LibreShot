@@ -192,14 +192,7 @@ class OverlayWindowController: NSWindowController {
         
         viewModel.updatePreviewImage(nil)
         
-        // 5. Show - Use silent show first, then activate after capture
-        // Don't activate app immediately to avoid closing open menus
-        // NSApp.activate(ignoringOtherApps: true) 
-        
-        // CRITICAL: Do NOT order front yet. Even ordering front without key can cause some menus to close
-        // or trigger window server composition changes that affect the capture.
-        // overlayWindow.orderFront(nil) 
-        
+        // A normal screenshot freezes open menus before the overlay takes focus.
         let previewImageLoader = self.previewImageLoader
         let requestedDisplayID = getCurrentDisplayID()
         previewTask = Task { [weak self] in
@@ -214,11 +207,17 @@ class OverlayWindowController: NSWindowController {
                 if let previewImageLoader {
                     image = try await previewImageLoader(requestedDisplayID)
                 } else {
-                    // This path runs while the overlay is already on screen, so
-                    // hide it from the capture instead of photographing ourselves.
+                    // With the long selector on screen, ScreenCaptureKit composites
+                    // the underlying windows exactly as it will under the scroll guides.
+                    // Keep focus on the target until the frozen preview is ready.
+                    let prepareLongSelector = captureMode == .longScreenshot && CGPreflightScreenCaptureAccess()
+                    if prepareLongSelector {
+                        overlayWindow.orderFront(nil)
+                        overlayWindow.displayIfNeeded()
+                    }
                     image = try await previewCaptureService.captureDisplayImage(
-                        displayID: requestedDisplayID,
-                        excludingWindowIDs: self.overlayWindowNumbersToExclude
+                        displayID: requestedDisplayID, excludingWindowIDs: self.overlayWindowNumbersToExclude,
+                        requireWindowExclusion: prepareLongSelector
                     )
                 }
                 try Task.checkCancellation()

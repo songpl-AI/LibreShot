@@ -247,6 +247,7 @@ struct OverlayView: View {
             .gesture(
                 DragGesture(minimumDistance: 0, coordinateSpace: .named("overlay"))
                     .onChanged { value in
+                        guard viewModel.captureMode != .longScreenshot || viewModel.previewImage != nil else { return }
                         if viewModel.state == .idle || viewModel.state == .selecting { guidePoint = value.location }
                         if let onBlankCanvasDrag, movingBlankCanvas || viewModel.canMoveBlankCanvas(at: value.startLocation) {
                             movingBlankCanvas = true
@@ -308,6 +309,7 @@ struct OverlayView: View {
                         }
                     }
                     .onEnded { value in
+                        guard viewModel.captureMode != .longScreenshot || viewModel.previewImage != nil else { return }
                         if movingBlankCanvas {
                             movingBlankCanvas = false
                             onBlankCanvasDrag?(value.translation, true)

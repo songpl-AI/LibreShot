@@ -327,9 +327,11 @@ final class LongCaptureOverlapMatcher {
         lastDiagnostics.overlapHeight = height - best.shift
         lastDiagnostics.confidence = 1 - best.error
         lastDiagnostics.outcome = "matched"
+        // A unique translation supported by independent bands can proceed to
+        // original-pixel verification. Its thumbnail score is not a seam proof.
         return LongCaptureOverlapMatch(overlapHeight: height - best.shift,
                                        confidence: 1 - best.error,
-                                       supportsColorComparison: best.error < 0.03 && lastBodyBandSupport[best.shift, default: 0] >= 2,
+                                       supportsColorComparison: lastBodyBandSupport[best.shift, default: 0] >= 2,
                                        footerHeight: footer)
     }
 

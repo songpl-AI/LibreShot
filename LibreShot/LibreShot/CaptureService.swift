@@ -402,7 +402,7 @@ class CaptureService {
     // Updated to accept optional displayID. If sourceRect is supplied, capture
     // only that display-local rectangle instead of creating a full-screen frame.
     func captureDisplayImage(displayID: CGDirectDisplayID? = nil, sourceRect: CGRect? = nil,
-                             excludingWindowIDs: Set<CGWindowID> = []) async throws -> NSImage {
+                             excludingWindowIDs: Set<CGWindowID> = [], requireWindowExclusion: Bool = false) async throws -> NSImage {
         // Register cancellation before either async permission/content loading
         // or gate acquisition. Each request owns its own result and stream.
         let request = CaptureRequestState<CGImage>()
@@ -412,6 +412,7 @@ class CaptureService {
                 return try await captureDisplayImageUnlocked(displayID: displayID,
                                                              sourceRect: sourceRect,
                                                              excludingWindowIDs: excludingWindowIDs,
+                                                             requireWindowExclusion: requireWindowExclusion,
                                                              request: request)
             }
         } onCancel: {
@@ -420,7 +421,7 @@ class CaptureService {
     }
 
     private func captureDisplayImageUnlocked(displayID: CGDirectDisplayID?, sourceRect: CGRect?,
-                                             excludingWindowIDs: Set<CGWindowID>,
+                                             excludingWindowIDs: Set<CGWindowID>, requireWindowExclusion: Bool,
                                              request: CaptureRequestState<CGImage>) async throws -> NSImage {
         try Task.checkCancellation()
         let content = try await ScreenCaptureAccess.content {
@@ -480,6 +481,9 @@ class CaptureService {
         let excludedWindows = excludingWindowIDs.isEmpty
             ? []
             : content.windows.filter { excludingWindowIDs.contains(CGWindowID($0.windowID)) }
+        if requireWindowExclusion, excludedWindows.isEmpty || excludedWindows.count != excludingWindowIDs.count {
+            throw CaptureServiceError.captureFailed
+        }
         let filter = SCContentFilter(display: display, excludingWindows: excludedWindows)
         let configuration = Self.displayConfiguration(width: physicalWidth, height: physicalHeight, sourceRect: effectiveSourceRect)
 

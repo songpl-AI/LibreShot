@@ -71,8 +71,9 @@ final class LongCaptureMotionEvidence {
         // Include the whole overlap. A narrow second pane or sparse text outside
         // the global matcher's selected rows must still agree with the proposed motion.
         var comparison = LongCaptureColorComparison(width: first.width, height: length, alpha: a.alpha)
-        for y in 0..<length where !comparison.compare(a.row(y + shift), b.row(y), bytes: 0..<first.width * 4, row: y) {
-            return nil
+        for y in 0..<length {
+            guard comparison.compare(a.row(y + shift), b.row(y), bytes: 0..<first.width * 4, row: y,
+                                     verticalStride: (first.bytesPerRow, second.bytesPerRow)) else { return nil }
         }
         guard comparison.isValid else { return nil }
         return .init(firstRow: 0, columns: Array(0..<first.width), allowsColorComparison: true)
@@ -177,6 +178,7 @@ struct LongCaptureColorComparison {
     private let alpha: Int
     private let documentRevisit: Bool
     private var changed: [Int] = []
+    private var edgePixels = 0
     private var compared = 0
     private var sawDrift = false
     private var vertical: [Run]
@@ -202,7 +204,8 @@ struct LongCaptureColorComparison {
         vertical = Array(repeating: Run(), count: width)
     }
 
-    mutating func compare(_ a: UnsafePointer<UInt8>, _ b: UnsafePointer<UInt8>, bytes: Range<Int>, row: Int) -> Bool {
+    mutating func compare(_ a: UnsafePointer<UInt8>, _ b: UnsafePointer<UInt8>, bytes: Range<Int>, row: Int,
+                          verticalStride: (Int, Int)? = nil) -> Bool {
         compared += bytes.count / 4
         if memcmp(a + bytes.lowerBound, b + bytes.lowerBound, bytes.count) == 0 { return true }
         var horizontal = Run()
@@ -214,11 +217,19 @@ struct LongCaptureColorComparison {
             let x = byte / 4
             let lhs = unsafeBitCast(u, to: SIMD4<UInt8>.self)
             let rhs = unsafeBitCast(v, to: SIMD4<UInt8>.self)
-            if (pointwiseMax(lhs, rhs) &- pointwiseMin(lhs, rhs)).max() <= 2 {
+            let delta = Int((pointwiseMax(lhs, rhs) &- pointwiseMin(lhs, rhs)).max())
+            if delta <= 2 {
                 sawDrift = true
                 // A solid line changing by one level can be a moving panel.
                 let pair = UInt64(u) << 32 | UInt64(v)
                 guard horizontal.accepts(pair, at: x), vertical[x].accepts(pair, at: row) else { return false }
+            } else if 4 * delta <= 255,
+                      Self.sameAntialiasedEdge(a + byte, b + byte, x: x, y: row,
+                                               columns: (bytes.lowerBound / 4)..<(bytes.upperBound / 4),
+                                               height: height, verticalStride: verticalStride, alpha: alpha,
+                                               delta: delta) {
+                edgePixels += 1
+                guard edgePixels <= width * height / 100 else { return false }
             } else {
                 guard row < height - 16, changed.count < 128,
                       !documentRevisit || row < 16 else { return false }
@@ -228,8 +239,52 @@ struct LongCaptureColorComparison {
         return true
     }
 
+    /// A view can rasterize a clipped curve again while scrolling. Its coverage
+    /// may change slightly even though the two solid colors and the contour are
+    /// still in the same place. Both samples must lie on that same color ramp.
+    private static func sameAntialiasedEdge(_ a: UnsafePointer<UInt8>, _ b: UnsafePointer<UInt8>,
+                                            x: Int, y: Int, columns: Range<Int>, height: Int,
+                                            verticalStride: (Int, Int)?, alpha: Int, delta: Int) -> Bool {
+        guard a[alpha] == 255 else { return false }
+        func sameRamp(previousStep: Int, currentStep: Int) -> Bool {
+            let left = a - previousStep, right = a + previousStep
+            let otherLeft = b - currentStep, otherRight = b + currentStep
+            guard left[alpha] == 255, right[alpha] == 255,
+                  otherLeft[alpha] == 255, otherRight[alpha] == 255 else { return false }
+            var primary = 0, span = 0
+            for c in 0..<4 {
+                let l = Int(left[c]), r = Int(right[c])
+                guard abs(l - Int(otherLeft[c])) <= 2, abs(r - Int(otherRight[c])) <= 2 else { return false }
+                let range = (min(l, r) - 2)...(max(l, r) + 2)
+                guard range.contains(Int(a[c])), range.contains(Int(b[c])) else { return false }
+                if abs(r - l) > span { primary = c; span = abs(r - l) }
+            }
+            guard span >= 4 * delta else { return false }
+            let scale = Int(right[primary]) - Int(left[primary])
+            for center in [a, b] {
+                let level = Int(center[primary]) - Int(left[primary])
+                for c in 0..<4 {
+                    let distance = (Int(center[c]) - Int(left[c])) * scale
+                    let projected = level * (Int(right[c]) - Int(left[c]))
+                    if abs(distance - projected) > 4 * span { return false }
+                }
+            }
+            return true
+        }
+        for radius in 1...3 {
+            let horizontal = columns.contains(x - radius) && columns.contains(x + radius)
+            if horizontal, sameRamp(previousStep: radius * 4, currentStep: radius * 4) { return true }
+            guard let verticalStride, y >= radius, y + radius < height else { continue }
+            for dx in (horizontal ? [-1, 0, 1] : [0]) {
+                if sameRamp(previousStep: radius * (verticalStride.0 + dx * 4),
+                            currentStep: radius * (verticalStride.1 + dx * 4)) { return true }
+            }
+        }
+        return false
+    }
+
     var isValid: Bool {
-        sawDrift && compared >= 128 && changed.count * 100 <= compared - changed.count &&
+        sawDrift && compared >= 128 && (changed.count + edgePixels) * 100 <= compared - changed.count - edgePixels &&
             LongCaptureSeamVerifier.hasSmallRedraws(changed, width: width, includingDiagonals: true)
     }
 }

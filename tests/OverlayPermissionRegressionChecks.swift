@@ -15,7 +15,7 @@ struct OverlayPermissionRegressionChecks {
             var reportedError: Error?
             controller.show(
                 captureMode: mode,
-                onCapture: { _, _, _, _ in preconditionFailure("Denied preview cannot capture") },
+                onCapture: { _, _, _, _, _ in preconditionFailure("Denied preview cannot capture") },
                 onPreviewError: { reportedError = $0 },
                 onCancel: {}
             )
@@ -35,7 +35,7 @@ struct OverlayPermissionRegressionChecks {
             throw CaptureServiceError.permissionDenied
         }
         controller.show(
-            onCapture: { _, _, _, _ in preconditionFailure("Reset fixture cannot capture") },
+            onCapture: { _, _, _, _, _ in preconditionFailure("Reset fixture cannot capture") },
             onPreviewError: { resetError = $0 },
             onCancel: {}
         )
@@ -59,7 +59,7 @@ struct OverlayPermissionRegressionChecks {
             throw CaptureServiceError.permissionDenied
         }
         overlapping.show(
-            onCapture: { _, _, _, _ in preconditionFailure("Overlapping fixture cannot capture") },
+            onCapture: { _, _, _, _, _ in preconditionFailure("Overlapping fixture cannot capture") },
             onPreviewError: { _ in },
             onCancel: {}
         )
