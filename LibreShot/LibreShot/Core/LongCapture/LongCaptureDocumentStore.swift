@@ -31,7 +31,7 @@ final class LongCaptureDocumentStore {
     private static let spillBeforeRenderBytes = 64 * 1024 * 1024
 
     private struct Strip {
-        let yOffset: Int
+        var yOffset: Int
         let width: Int
         let height: Int
         let bytesPerRow: Int
@@ -121,6 +121,40 @@ final class LongCaptureDocumentStore {
         }
         let strip = try makeStrip(image, at: yOffset)
         try commit(strips + [strip], residentBudget: limits.residentDocumentBytes)
+    }
+
+    /// Replace the old top chrome with the upper viewport's chrome and newly
+    /// exposed rows. Keep complete strips (including their spill files) intact.
+    func prepend(_ prefix: CGImage, replacingTop top: Int, trimmingFooter footer: Int) throws {
+        guard width == prefix.width, top >= 0, footer >= 0, footer < totalHeight,
+              top < totalHeight - footer, prefix.height > top else {
+            throw LongCaptureDocumentStoreError.invalidPlacement
+        }
+        let growth = prefix.height - top
+        let (height, overflow) = (totalHeight - footer).addingReportingOverflow(growth)
+        guard !overflow, permits(width: prefix.width, height: height) else {
+            throw LongCaptureDocumentStoreError.outputLimit
+        }
+        var proposed = [try makeStrip(prefix, at: 0)]
+        for var strip in strips {
+            let start = max(top, strip.yOffset)
+            let end = min(totalHeight - footer, strip.yOffset + strip.height)
+            guard start < end else { continue }
+            guard proposed.count < limits.maximumSegments else { throw LongCaptureDocumentStoreError.segmentLimit }
+            if end - start == strip.height {
+                strip.yOffset += growth
+                proposed.append(strip)
+            } else {
+                let source = try load(strip)
+                let rect = CGRect(x: 0, y: start - strip.yOffset, width: strip.width, height: end - start)
+                guard let crop = source.cropping(to: rect),
+                      let copy = Self.detached(crop, maximumBytes: limits.maximumFrameBytes) else {
+                    throw LongCaptureDocumentStoreError.rendererFailure
+                }
+                proposed.append(try makeStrip(copy, at: start + growth))
+            }
+        }
+        try commit(proposed, residentBudget: limits.residentDocumentBytes)
     }
 
     /// Stage the entire replacement, including every spill, before changing any
@@ -324,7 +358,7 @@ final class LongCaptureDocumentStore {
     /// Nil means invalid range/format/I/O; -1 means all requested rows are equal.
     func firstDifferentRow(from image: CGImage, documentStart: Int, imageStart: Int,
                            rowCount: Int, columns: [Int]? = nil, normalizeInput: Bool = false,
-                           compare: ((UnsafePointer<UInt8>, UnsafePointer<UInt8>, Range<Int>, Int) -> Bool)? = nil) -> Int? {
+                           compare: ((UnsafePointer<UInt8>, UnsafePointer<UInt8>, Range<Int>, Int, (Int, Int)?) -> Bool)? = nil) -> Int? {
         let (imageEnd, imageOverflow) = imageStart.addingReportingOverflow(rowCount)
         let (documentEnd, documentOverflow) = documentStart.addingReportingOverflow(rowCount)
         guard rowCount > 0, imageStart >= 0, documentStart >= 0,
@@ -378,7 +412,11 @@ final class LongCaptureDocumentStore {
                         let b = storedPointer + (y - strip.yOffset) * strip.bytesPerRow
                         for range in byteRanges {
                             if let compare {
-                                if !compare(a, b, range, imageStart + (y - documentStart)) { return y }
+                                // Edge comparison may look three scanlines away. Only expose
+                                // strides where those neighbors lie inside both backing images.
+                                let local = y - strip.yOffset
+                                let strides = local >= 3 && local + 3 < strip.height ? (incoming.row, strip.bytesPerRow) : nil
+                                if !compare(a, b, range, imageStart + (y - documentStart), strides) { return y }
                             } else if memcmp(a + range.lowerBound, b + range.lowerBound, range.count) != 0 { return y }
                         }
                     }

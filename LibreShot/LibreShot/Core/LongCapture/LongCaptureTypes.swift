@@ -41,7 +41,7 @@ enum LongCaptureError: LocalizedError {
         case .rendererFailed:
             return "长截图拼接失败"
         case .incompleteCapture:
-            return "有滚动画面未能接上，本次未生成完整长截图。请重新框选可滚动内容，缓慢向下滚动，保留至少三分之一的重叠区域。"
+            return "有滚动画面未能接上，本次未生成完整长截图。请重新框选可滚动内容，小幅向上或向下滚动，保留至少三分之一的重叠区域。"
         case .resourceLimit:
             return "长截图已达到图像内存上限。请回到上次接上的位置完成截图，或分段截取。"
         case .storageFailed:
@@ -58,6 +58,7 @@ struct LongCaptureFrame {
 struct LongCaptureAppendResult {
     let accepted: Bool
     let appendedPixelHeight: Int
+    /// The observation is above the lower frontier, including newly exposed upper rows.
     let isRevisit: Bool
 }
 

@@ -84,6 +84,58 @@ struct LongCaptureSeamChecks {
         exact(deepRevisit, offsets: forwardOffsets, footers: forwardOffsets.map { _ in 20 },
               "deep revisit and resumed scrolling render exactly the forward-only document")
 
+        // Start midway, move past both initial edges, cross the upper edge
+        // from an interior position, then finish inside the recorded range.
+        for footer in [0, 20] {
+            let both = LongCaptureFrameAccumulator(limits: .init(residentDocumentBytes: 0))
+            var low = 680, high = low
+            let path = [680, 550, 430, 310, 190, 250, 120, 0, 130, 260, 390, 520, 650, 780, 910, 790]
+            for (i, offset) in path.enumerated() {
+                low = min(low, offset)
+                high = max(high, offset)
+                let progress = send(both, offset: offset, index: i, footer: footer)
+                check(progress?.warning == nil && progress?.appendedPixelHeight == 480 + high - low,
+                      "bidirectional extent at offset \(offset), fixed footer \(footer)")
+            }
+            let output = try? both.renderFinalImage().cgImage(forProposedRect: nil, context: nil, hints: nil)
+            let expectedHeight = 480 + high - low
+            let correct = output.map { rendered in
+                guard rendered.height == expectedHeight else { return false }
+                let bytes = canonicalBytes(rendered)
+                for y in 0..<expectedHeight {
+                    // The sidebar stays at a viewport position. The moving pane
+                    // has an independent world coordinate, with one header/footer.
+                    for x in 100..<480 {
+                        let v: UInt8 = y >= expectedHeight - footer ? 90 : value(x: x, y: y < 60 ? y : low + y)
+                        if bytes[(y * 480 + x) * 4] != v { return false }
+                    }
+                }
+                return true
+            }
+            check(correct == true, "all body pixels in world order, one header and footer \(footer)")
+        }
+
+        let upward = LongCaptureFrameAccumulator()
+        _ = send(upward, offset: 1200, index: 0)
+        _ = send(upward, offset: 1080, index: 1)
+        let gap = send(upward, offset: 0, index: 2)
+        check(gap?.warning != nil && gap?.appendedPixelHeight == 600, "upward gap keeps the upper edge intact")
+        incomplete(upward, "upward gap blocks a partial export")
+        _ = send(upward, offset: 1080, index: 3)
+        let resumed = send(upward, offset: 960, index: 4)
+        check(resumed?.warning == nil && resumed?.appendedPixelHeight == 720,
+              "return to upper edge after a gap and continue upward")
+
+        let limited = LongCaptureFrameAccumulator(limits: .init(maximumOutputBytes: 600 * 480 * 4))
+        _ = send(limited, offset: 240, index: 0)
+        _ = send(limited, offset: 120, index: 1)
+        let capped = send(limited, offset: 0, index: 2)
+        check(capped?.warning != nil && capped?.appendedPixelHeight == 600,
+              "upper growth respects the output limit without changing the document")
+        _ = send(limited, offset: 120, index: 3)
+        let preserved = try? limited.renderFinalImage().cgImage(forProposedRect: nil, context: nil, hints: nil)
+        check(preserved?.height == 600, "last accepted upper edge remains exportable after limit recovery")
+
         // A caret/hover can remain at the same screen location while the body
         // scrolls. Alignment exposes both the old and new small repaint patch.
         let caret = Patch(x: 200, y: 250, width: 4, height: 4)

@@ -19,6 +19,20 @@ enum LongCaptureSeamVerifier {
         }
     }
 
+    /// The detached prefix is tightly packed canonical RGBA. Fixed sidebars
+    /// cannot establish that a newly exposed margin belongs to the document.
+    static func hasVisibleContent(_ prefix: CGImage, from start: Int, columns: [Int]) -> Bool {
+        guard let first = columns.first, start < prefix.height,
+              let data = prefix.dataProvider?.data, let base = CFDataGetBytePtr(data) else { return false }
+        defer { withExtendedLifetime(data) {} }
+        let reference = base + start * prefix.bytesPerRow + first * 4
+        for y in start..<prefix.height {
+            let row = base + y * prefix.bytesPerRow
+            for x in columns where memcmp(row + x * 4, reference, 4) != 0 { return true }
+        }
+        return false
+    }
+
     static func sameSuffix(previous a: CGImage, current b: CGImage, height: Int) -> Bool {
         guard height > 0, height < a.height, a.width == b.width, a.height == b.height,
               a.bitsPerComponent == b.bitsPerComponent, a.bitsPerPixel == b.bitsPerPixel,

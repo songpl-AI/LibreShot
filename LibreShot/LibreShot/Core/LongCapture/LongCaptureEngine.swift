@@ -78,7 +78,7 @@ final class LongCaptureFrameAccumulator {
                 connection = .unresolved(stitcher.lastFailure ?? .incompleteCapture)
             }
             // Revisiting captured content must not move the forward matching baseline.
-            if result.accepted, result.appendedPixelHeight > 0 { deduplicator.markAccepted(frame) }
+            if result.accepted, !result.isRevisit, result.appendedPixelHeight > 0 { deduplicator.markAccepted(frame) }
             if traceEnabled {
                 let elapsed = (CFAbsoluteTimeGetCurrent() - processingStart) * 1000
                 logger.notice("Long capture frame=\(sequence) ts=\(String(format: "%.3f", frame.timestamp), privacy: .public) delta=\(timestampDelta.map { String(format: "%.3f", $0) } ?? "-", privacy: .public) accepted=\(result.accepted) appended=\(result.appendedPixelHeight) totalAccepted=\(self.stitcher.acceptedFrameCount) height=\(self.stitcher.totalPixelHeight) elapsedMs=\(String(format: "%.2f", elapsed), privacy: .public) match={\(self.stitcher.lastAppendDiagnostics.traceSummary, privacy: .public)}")
@@ -94,7 +94,7 @@ final class LongCaptureFrameAccumulator {
         let warning: String?
         if !hasUnmatchedFrame { warning = nil }
         else if stitcher.lastFailure == .incompleteCapture {
-            warning = independentScrollWarning ?? "当前画面未接上，请回滚到上次位置，再小幅向下滚动。"
+            warning = independentScrollWarning ?? "当前画面未接上，请回滚到上次位置，再小幅滚动。"
         } else { warning = stitcher.lastFailure?.localizedDescription }
         return LongCaptureProgress(acceptedFrameCount: stitcher.acceptedFrameCount,
                                    appendedPixelHeight: stitcher.totalPixelHeight, warning: warning)
@@ -177,6 +177,7 @@ final class LongCaptureStitcher {
 
     private let overlapMatcher = LongCaptureOverlapMatcher()
     private let document: LongCaptureDocumentStore
+    private var upperImage: CGImage?
     private var frontierImage: CGImage?
     private var revisit: Revisit?
     private var footerImage: CGImage?
@@ -239,6 +240,7 @@ final class LongCaptureStitcher {
             lastAppendDiagnostics.segmentYOffset = 0
             lastAppendDiagnostics.segmentWidth = first.width
             lastAppendDiagnostics.segmentHeight = first.height
+            upperImage = image
             frontierImage = image
             return result(accepted: true, appendedPixelHeight: image.height, outcome: "initial-frame")
         }
@@ -263,6 +265,10 @@ final class LongCaptureStitcher {
                 let offset = revisit.documentOffset + motion.shift
                 if offset <= frontierOffset {
                     let body = revisit.body.including(motion.body)
+                    if offset < 0 {
+                        return extendTop(image, by: -offset, fromTop: revisit.documentOffset == 0,
+                                         body: motion.body, footer: fixedFooterHeight ?? 0)
+                    }
                     guard matchesDocument(image, at: offset, body: body) else {
                         return result(accepted: false, appendedPixelHeight: 0, outcome: "revisit-document-mismatch")
                     }
@@ -307,14 +313,26 @@ final class LongCaptureStitcher {
         }
         if let reverse, reverse.confidence > (forward?.confidence ?? -.infinity) {
             let distance = image.height - reverse.overlapHeight
-            guard requiredAppendHeight == nil, distance <= frontierOffset,
-                  hasMatchingFooter(frontierImage, image),
-                  let body = evidence.movingBody(match: reverse, reversed: true,
-                      footerHeight: fixedFooterHeight ?? reverse.footerHeight,
-                      bodyStart: lastAppendDiagnostics.reverse?.rowTop) else {
+            guard requiredAppendHeight == nil,
+                  hasMatchingFooter(frontierImage, image) else {
                 return result(accepted: false, appendedPixelHeight: 0, outcome: "reverse-outside-frontier")
             }
+            var footer = fixedFooterHeight ?? 0
+            let start = lastAppendDiagnostics.reverse?.rowTop
+            var proof = evidence.movingBody(match: reverse, reversed: true, footerHeight: footer,
+                bodyStart: start)
+            if proof == nil, fixedFooterHeight == nil, reverse.footerHeight > 0,
+               LongCaptureSeamVerifier.sameSuffix(previous: frontierImage, current: image, height: reverse.footerHeight) {
+                footer = reverse.footerHeight
+                proof = evidence.movingBody(match: reverse, reversed: true, footerHeight: footer, bodyStart: start)
+            }
+            guard let body = proof else {
+                return result(accepted: false, appendedPixelHeight: 0, outcome: "reverse-seam-rejected")
+            }
             let offset = frontierOffset - distance
+            if offset < 0 {
+                return extendTop(image, by: -offset, fromTop: frontierOffset == 0, body: body, footer: footer)
+            }
             // A shallow revisit can already finish on evidence from the frontier.
             // Tracking it farther requires independent proof against the document.
             if matchesDocument(image, at: offset, body: body) {
@@ -415,6 +433,61 @@ final class LongCaptureStitcher {
         return result(accepted: true, appendedPixelHeight: appendHeight, outcome: "forward-append")
     }
 
+    private func extendTop(_ image: CGImage, by growth: Int, fromTop: Bool,
+                           body: LongCaptureSeamVerifier.MovingBody,
+                           footer: Int) -> LongCaptureAppendResult {
+        let (height, overflow) = totalPixelHeight.addingReportingOverflow(growth)
+        guard !overflow, document.permits(width: image.width, height: height) else {
+            return result(accepted: false, appendedPixelHeight: 0, outcome: "output-limit", error: .resourceLimit)
+        }
+        // A crossing from inside the document must agree with the actual top
+        // viewport, just as crossing the lower edge must agree with the bottom.
+        // Keep the original capture pixels/profile for the seam proof.
+        let upperBody: LongCaptureSeamVerifier.MovingBody
+        if fromTop {
+            upperBody = body
+        } else {
+            guard let upperImage, let motion = verifiedRevisitMotion(from: upperImage, to: image),
+                  motion.shift == -growth else {
+                return result(accepted: false, appendedPixelHeight: 0, outcome: "upper-frontier-mismatch")
+            }
+            upperBody = motion.body
+        }
+        let header = upperBody.firstRow
+        let seam = growth + header
+        func detachedRows(_ start: Int, _ count: Int) -> CGImage? {
+            let rect = CGRect(x: 0, y: start, width: image.width, height: count)
+            return image.cropping(to: rect).flatMap {
+                LongCaptureDocumentStore.detached($0, maximumBytes: document.limits.maximumFrameBytes)
+            }
+        }
+        guard let prefix = detachedRows(0, seam) else {
+            return result(accepted: false, appendedPixelHeight: 0, outcome: "prefix-copy-failed", error: .rendererFailed)
+        }
+        // A translated viewport with only a flat newly exposed margin is also
+        // produced by macOS rubber-banding. Wait for identifiable page content.
+        guard LongCaptureSeamVerifier.hasVisibleContent(prefix, from: header, columns: upperBody.columns) else {
+            return result(accepted: false, appendedPixelHeight: 0, outcome: "unproven-upper-margin")
+        }
+        let footerTrim = fixedFooterHeight == nil ? footer : 0
+        var nextFooter = footerImage
+        if footerTrim > 0 {
+            guard let copy = detachedRows(image.height - footer, footer) else {
+                return result(accepted: false, appendedPixelHeight: 0, outcome: "footer-copy-failed", error: .rendererFailed)
+            }
+            nextFooter = copy
+        }
+        do { try document.prepend(prefix, replacingTop: header, trimmingFooter: footerTrim) }
+        catch { return storageFailure(error) }
+        fixedFooterHeight = footer
+        footerImage = nextFooter
+        totalPixelHeight = height
+        acceptedFrameCount += 1
+        upperImage = image
+        revisit = Revisit(image: image, documentOffset: 0, body: upperBody)
+        return result(accepted: true, appendedPixelHeight: growth, outcome: "upper-extend", isRevisit: true)
+    }
+
     private func verifiedRevisitMotion(from previous: CGImage, to image: CGImage)
         -> (shift: Int, body: LongCaptureSeamVerifier.MovingBody)? {
         guard hasMatchingFooter(previous, image) else { return nil }
@@ -446,15 +519,15 @@ final class LongCaptureStitcher {
     private func matchesDocument(_ image: CGImage, at offset: Int, body: LongCaptureSeamVerifier.MovingBody) -> Bool {
         let bodyEnd = image.height - (fixedFooterHeight ?? 0)
         guard offset >= 0, bodyEnd <= document.totalHeight - offset else { return false }
-        let start = offset + body.firstRow, count = bodyEnd - body.firstRow
-        let different = document.firstDifferentRow(from: image, documentStart: start, imageStart: body.firstRow,
+        let firstRow = body.firstRow, start = offset + firstRow, count = bodyEnd - firstRow
+        let different = document.firstDifferentRow(from: image, documentStart: start, imageStart: firstRow,
             rowCount: count, columns: body.columns, normalizeInput: true)
         if different == -1 { return true }
         guard different != nil, body.allowsColorComparison else { return false }
         var comparison = LongCaptureColorComparison(width: image.width, height: bodyEnd, documentRevisit: true)
-        let matched = document.firstDifferentRow(from: image, documentStart: start, imageStart: body.firstRow,
-            rowCount: count, columns: body.columns, normalizeInput: true) { a, b, range, y in
-                comparison.compare(a, b, bytes: range, row: y)
+        let matched = document.firstDifferentRow(from: image, documentStart: start, imageStart: firstRow,
+            rowCount: count, columns: body.columns, normalizeInput: true) { a, b, range, y, strides in
+                comparison.compare(a, b, bytes: range, row: y, verticalStride: strides)
             }
         return matched == -1 && comparison.isValid
     }
