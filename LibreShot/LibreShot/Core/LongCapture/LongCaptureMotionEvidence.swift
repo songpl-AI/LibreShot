@@ -79,9 +79,13 @@ final class LongCaptureMotionEvidence {
         let search = (width - 35)..<(width - 2)
         for y in [height / 2, height / 4, height * 3 / 4] {
             let sample = pixels.row(y)
-            let columns = search.filter { (6...40).contains(depth(sample + $0 * 4)) }
-            guard let left = columns.first, let right = columns.last, (6...28).contains(columns.count),
-                  right - left + 1 == columns.count, (2...12).contains(width - 1 - right) else { continue }
+            func isTrack(_ x: Int) -> Bool { (6...40).contains(depth(sample + x * 4)) }
+            guard let right = search.last(where: isTrack), (2...12).contains(width - 1 - right) else { continue }
+            // Start at the rightmost run. A separate border or nearby text is
+            // outside the track and still goes through ordinary seam checks.
+            let left = (search.lowerBound..<right).last(where: { !isTrack($0) }).map { $0 + 1 } ?? search.lowerBound
+            let trackWidth = right - left + 1
+            guard (6...28).contains(trackWidth) else { continue }
             let gutter = (left - 4)..<min(width - 2, right + 5)
             let profile = gutter.map { depth(sample + $0 * 4) }
             let thumbThreshold = 42
@@ -119,7 +123,7 @@ final class LongCaptureMotionEvidence {
                           thumbEnd.map({ rowIndex - $0 == 1 }) ?? true else { valid = false; break }
                     thumbStart = thumbStart ?? rowIndex
                     thumbEnd = rowIndex
-                    if strong >= columns.count / 2 { fullThumbRows += 1 }
+                    if strong >= trackWidth / 2 { fullThumbRows += 1 }
                 }
             }
             guard valid, trackRows >= height / 2, fullThumbRows >= 8,

@@ -345,8 +345,10 @@ struct LongCaptureSeamChecks {
     private static func scrollbarPage(offset: Int, thumb: Int? = nil, paneOffset: Int? = nil) -> CGImage {
         var pixels = canonicalBytes(scrollingPage(offset: offset, shade: offset * 5 % 7))
         for y in 0..<480 {
-            for x in 448..<480 {
-                var gray: UInt8 = 255
+            for x in 445..<480 {
+                // A separate one-pixel screen border sits beside the scrollbar.
+                // It must not invalidate the track or be cleaned from the export.
+                var gray: UInt8 = x == 445 ? 247 : 255
                 if let thumb, (454..<474).contains(x), (6..<474).contains(y) {
                     gray = 243
                     let inset = min(2, min(x - 454, 473 - x))
