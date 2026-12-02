@@ -66,6 +66,33 @@ struct LongCaptureSeamChecks {
         exact(reverse, offsets: [0, 120, 240, 360], footers: [0, 0, 0, 0],
               "reverse revisit leaves the committed forward frontier and exact 840px output")
 
+        for displacement in [-96, 96] {
+            let accumulator = LongCaptureFrameAccumulator()
+            let seed = scrollbarPage(offset: 144, thumb: 116)
+            let next = scrollbarPage(offset: 144 + displacement, thumb: 116 + displacement / 12)
+            _ = accumulator.process(frame: .init(image: seed, timestamp: 0))
+            let progress = accumulator.process(frame: .init(image: next, timestamp: 1))
+            check(progress?.warning == nil && progress?.appendedPixelHeight == 576,
+                  "native-style right scrollbar does not block motion \(displacement)")
+            let low = min(144, 144 + displacement), high = max(144, 144 + displacement)
+            let first = canonicalBytes(scrollbarPage(offset: low))
+            let second = canonicalBytes(scrollbarPage(offset: high))
+            if let result = try? accumulator.renderFinalImage().cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                check(canonicalBytes(result) == first + second.suffix(96 * 480 * 4),
+                      "all revealed pixels are exported in order with a clean margin at \(displacement)")
+            } else {
+                check(false, "scrollbar above a blank gutter still produces an output at \(displacement)")
+            }
+        }
+
+        let edgePane = LongCaptureFrameAccumulator()
+        _ = edgePane.process(frame: .init(image: scrollbarPage(offset: 144, thumb: 116, paneOffset: 144), timestamp: 0))
+        let conflictAtEdge = edgePane.process(frame: .init(
+            image: scrollbarPage(offset: 240, thumb: 124, paneOffset: 192), timestamp: 1))
+        check(conflictAtEdge?.warning != nil && conflictAtEdge?.appendedPixelHeight == 480,
+              "an independently scrolling pane at the right edge cannot be discarded as a scrollbar")
+        incomplete(edgePane, "a different right-edge scroll distance still blocks export")
+
         let deepRevisit = LongCaptureFrameAccumulator(limits: .init(residentDocumentBytes: 0))
         let forwardOffsets = [0, 120, 240, 360, 480, 600, 690, 810]
         let revisitOffsets = [480, 360, 240, 120, 0, 120, 240, 360, 480, 570]
@@ -310,6 +337,28 @@ struct LongCaptureSeamChecks {
                 pixels[i] = v
                 pixels[i + 1] = v
                 pixels[i + 2] = v
+            }
+        }
+        return image(pixels, height: 480)
+    }
+
+    private static func scrollbarPage(offset: Int, thumb: Int? = nil, paneOffset: Int? = nil) -> CGImage {
+        var pixels = canonicalBytes(scrollingPage(offset: offset, shade: offset * 5 % 7))
+        for y in 0..<480 {
+            for x in 448..<480 {
+                var gray: UInt8 = 255
+                if let thumb, (454..<474).contains(x), (6..<474).contains(y) {
+                    gray = 243
+                    let inset = min(2, min(x - 454, 473 - x))
+                    if (thumb - inset..<(thumb + 44 + inset)).contains(y) { gray = 121 }
+                }
+                if let paneOffset, (454..<474).contains(x), (y + paneOffset) % 23 < 6 {
+                    gray = value(x: x, y: y + paneOffset)
+                }
+                let i = (y * 480 + x) * 4
+                pixels[i] = gray
+                pixels[i + 1] = gray
+                pixels[i + 2] = gray
             }
         }
         return image(pixels, height: 480)

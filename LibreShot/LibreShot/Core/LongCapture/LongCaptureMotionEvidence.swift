@@ -31,6 +31,106 @@ final class LongCaptureMotionEvidence {
         func row(_ y: Int) -> UnsafePointer<UInt8> { base + y * image.bytesPerRow }
     }
 
+    /// An AppKit-style scrollbar has a long neutral track and one thumb, in a
+    /// narrow flat gutter. Its thumb moves by a different distance from the page.
+    /// Remove only that gutter's chrome so it cannot veto motion or repeat at seams.
+    static func removingScrollbar(from image: CGImage, maximumBytes: Int) -> CGImage {
+        guard image.width >= 128, image.height >= 96, image.bytesPerRow > 0,
+              image.height <= maximumBytes / image.bytesPerRow,
+              let pixels = Pixels(image), let space = image.colorSpace else { return image }
+        defer { withExtendedLifetime(pixels.data) {} }
+        guard let gutter = scrollbarGutter(in: pixels) else { return image }
+        let width = image.width, height = image.height
+        let stride = image.bytesPerRow
+        var data = Data(bytes: pixels.base, count: height * stride)
+        data.withUnsafeMutableBytes { bytes in
+            guard let base = bytes.baseAddress else { return }
+            for y in 0..<height {
+                let row = base.advanced(by: y * stride)
+                let backdrop = pixels.row(y) + gutter.upperBound * 4
+                for x in gutter { memcpy(row.advanced(by: x * 4), backdrop, 4) }
+            }
+        }
+        guard let provider = CGDataProvider(data: data as CFData),
+              let clean = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+                bytesPerRow: stride, space: space, bitmapInfo: image.bitmapInfo, provider: provider,
+                decode: nil, shouldInterpolate: false, intent: image.renderingIntent) else { return image }
+        return clean
+    }
+
+    private static func scrollbarGutter(in pixels: Pixels) -> Range<Int>? {
+        let width = pixels.image.width, height = pixels.image.height
+        let reference = pixels.row(height / 2) + (width - 1) * 4
+        let color = (0..<4).filter { $0 != pixels.alpha }
+        let channel = color[0], background = Int(reference[channel])
+        let sign = background >= 128 ? 1 : -1
+        func depth(_ pixel: UnsafePointer<UInt8>) -> Int {
+            (background - Int(pixel[channel])) * sign
+        }
+        func isNeutral(_ pixel: UnsafePointer<UInt8>) -> Bool {
+            pixel[pixels.alpha] == 255 && color.dropFirst().allSatisfy {
+                abs(Int(pixel[$0]) - Int(pixel[channel])) <= 2
+            }
+        }
+        guard isNeutral(reference) else { return nil }
+
+        // The thumb can cover a sample row. Find the bare track on any one of
+        // several rows, then verify its profile independently over the frame.
+        let search = (width - 35)..<(width - 2)
+        for y in [height / 2, height / 4, height * 3 / 4] {
+            let sample = pixels.row(y)
+            let columns = search.filter { (6...40).contains(depth(sample + $0 * 4)) }
+            guard let left = columns.first, let right = columns.last, (6...28).contains(columns.count),
+                  right - left + 1 == columns.count, (2...12).contains(width - 1 - right) else { continue }
+            let gutter = (left - 4)..<min(width - 2, right + 5)
+            let profile = gutter.map { depth(sample + $0 * 4) }
+            let thumbThreshold = 42
+            var trackRows = 0, thumbStart: Int?, thumbEnd: Int?, fullThumbRows = 0
+            var valid = true
+            let flanks = [gutter.lowerBound - 1, gutter.upperBound, gutter.upperBound + 1]
+            for rowIndex in 0..<height {
+                let row = pixels.row(rowIndex)
+                guard flanks.allSatisfy({ x in
+                    let pixel = row + x * 4
+                    return isNeutral(pixel) && abs(depth(pixel)) <= 2
+                }) else { valid = false; break }
+                var strong = 0, firstStrong = 0, lastStrong = 0
+                var followsProfile = true, fitsThumb = true
+                for (index, x) in gutter.enumerated() {
+                    let pixel = row + x * 4
+                    let value = depth(pixel)
+                    guard isNeutral(pixel), value >= -2 else { valid = false; break }
+                    let delta = value - profile[index]
+                    if abs(delta) > 3 {
+                        followsProfile = false
+                        fitsThumb = fitsThumb && delta > 0 && (left - 2...right + 2).contains(x)
+                    }
+                    if value >= thumbThreshold {
+                        if strong == 0 { firstStrong = x }
+                        lastStrong = x
+                        strong += 1
+                    }
+                }
+                guard valid else { break }
+                if followsProfile { trackRows += 1 }
+                if strong > 0 || (!followsProfile && rowIndex >= 24 && rowIndex < height - 24) {
+                    // A rounded tip can change the track before a dark core appears.
+                    guard fitsThumb, strong == 0 || lastStrong - firstStrong + 1 == strong,
+                          thumbEnd.map({ rowIndex - $0 == 1 }) ?? true else { valid = false; break }
+                    thumbStart = thumbStart ?? rowIndex
+                    thumbEnd = rowIndex
+                    if strong >= columns.count / 2 { fullThumbRows += 1 }
+                }
+            }
+            guard valid, trackRows >= height / 2, fullThumbRows >= 8,
+                  let start = thumbStart, let end = thumbEnd, end - start + 1 >= 12,
+                  end - start + 1 <= height / 3 else { continue }
+
+            return gutter
+        }
+        return nil
+    }
+
     private struct BandMotion {
         let shift: Int
         let detailed: Bool

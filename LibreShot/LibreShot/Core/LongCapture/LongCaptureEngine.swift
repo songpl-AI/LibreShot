@@ -13,6 +13,7 @@ enum LongCaptureConnectionState {
 final class LongCaptureFrameAccumulator {
     private let deduplicator = LongCaptureFrameDeduplicator()
     private let stitcher: LongCaptureStitcher
+    private let maximumFrameBytes: Int
     private let diagnosticTrace: LongCaptureTrace
     private(set) var connection: LongCaptureConnectionState = .empty
     private var hasUnmatchedFrame: Bool {
@@ -28,6 +29,7 @@ final class LongCaptureFrameAccumulator {
 
     init(trace: LongCaptureTrace = LongCaptureTrace(), limits: LongCaptureLimits = LongCaptureLimits()) {
         diagnosticTrace = trace
+        maximumFrameBytes = limits.maximumFrameBytes
         stitcher = LongCaptureStitcher(trace: trace, limits: limits)
     }
 
@@ -35,6 +37,7 @@ final class LongCaptureFrameAccumulator {
     /// This is a real preview image, not a fabricated stream observation.
     func seed(image: CGImage) throws -> LongCaptureProgress {
         guard case .empty = connection else { throw LongCaptureError.noStableFrame }
+        let image = LongCaptureMotionEvidence.removingScrollbar(from: image, maximumBytes: maximumFrameBytes)
         let result = stitcher.append(image: image)
         guard result.accepted else {
             connection = .unresolved(stitcher.lastFailure ?? .noStableFrame)
@@ -49,6 +52,9 @@ final class LongCaptureFrameAccumulator {
 
     func process(frame: LongCaptureFrame) -> LongCaptureProgress? {
         let processingStart = CFAbsoluteTimeGetCurrent()
+        let frame = LongCaptureFrame(
+            image: LongCaptureMotionEvidence.removingScrollbar(from: frame.image, maximumBytes: maximumFrameBytes),
+            timestamp: frame.timestamp)
         frameSequence += 1
         let sequence = frameSequence
         let timestampDelta = previousTimestamp.map { frame.timestamp - $0 }
