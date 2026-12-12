@@ -14,7 +14,9 @@ Area capture defaults to Select/Move after selecting a region; change the defaul
 
 Left-click the menu bar scissors to start area capture by default; right-click opens the full menu. Change the left-click action in General settings. Fine dashed crosshair guides appear while selecting and can be disabled in Settings.
 
-Before selecting a region, the magnifier shows the sRGB color under the pointer. Press Shift to switch between RGB and HEX. Press `⌘C` to copy the color and exit. After selecting a region, use the toolbar’s corner-style button to change the whole capture. Saving, copying and pinning use the selected style. Each new capture starts from the default in General settings.
+Before selecting a region, the magnifier shows the sRGB color under the pointer. Press Shift to switch between RGB and HEX. Press `⌘C` to copy the color and exit. After selecting a region, use the toolbar’s corner-style button to change the whole capture. Saving, copying and pinning use the selected style. New installations use square corners. Updates keep your saved choice. Choose square or rounded corners in Settings → General → Screenshot Style. The toolbar changes only the current capture.
+
+After selecting an area, press an arrow key to move the selection and its annotations by one physical pixel. Hold the key to repeat. Text input, property controls, image translation and custom tool shortcuts take priority.
 
 ## Annotation and properties
 
@@ -48,11 +50,17 @@ Double-click completion can be disabled in Settings. Double-clicks on annotation
 
 Click Pin or use the default `⌘P` during capture editing to pin at the capture position. The wheel or Cmd+wheel zooms and briefly shows the current percentage; Ctrl+wheel adjusts display opacity. Copy and Save retain the original pixel dimensions and image opacity. Outside editing, drag to move the pin. Double-click closes it by default. In General settings, you can set a double-click to copy and close the pin or open annotation tools. Copy and Close closes the pin after the image is copied to the clipboard.
 
+When you drag a pin between displays with different scale factors, it adjusts to the new pixel density on release. Large pins shrink to fit the visible area. If you zoom or resize a pin manually, it keeps that size across displays.
+
+Choose Actual Pixels (1:1) in the pin’s context menu or the editor’s zoom menu to match each source pixel to one display pixel. A 600 × 300 pixel screenshot takes up 300 × 150 points on a 2× display. Restore Original Size on a pin and 100% in the editor use the original size in points. Zooming leaves exported pixel dimensions unchanged.
+
 Choose Edit Annotations from the context menu to edit in place. Changes persist immediately. Drag blank space in Select/Move mode to move the pin; drawing tools still draw. The toolbar's left handle moves the pin with any tool. With blank double-click completion enabled, double-clicking blank space during pin editing saves to the configured folder and keeps editing open. Collapse with the right arrow or Esc, then reopen to continue undoing with `⌘Z`. Text input handles Esc first; existing text, numbers and handles do not trigger saving.
 
 Global recall of the most recent capture and history browsing are not included. `⌘P` is an editing shortcut.
 
 Start scrolling capture from the menu bar or capture toolbar. Select a region, then scroll while keeping overlapping content between frames. Return finishes; Esc cancels. The result opens for scrolling, zooming and annotation by default. Disable post-capture editing in Settings for a preview-first copy/save workflow.
+
+If a frame fails to connect, scroll back to the last connected position and retrace the missing area in smaller steps. If a gap warning appears when you finish, keep scrolling to fill the gap or choose Finish again to keep only the connected portion.
 
 ## OCR and translation
 

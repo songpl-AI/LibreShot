@@ -20,6 +20,22 @@ struct LongCaptureInitialBaselineChecks {
         selectionSnapshotDetachesSource()
         selectionCoordinatesPreservePixels()
 
+        var changed = Array(initial.dataProvider!.data! as Data)
+        for index in stride(from: 0, to: changed.count, by: 28) { changed[index] += 2 }
+        let refreshed = image(changed, width: 480, height: 480)
+        let aligned = LongCaptureMotionEvidence(previous: initial, current: refreshed).initialSelectionBeforeScrolling()
+        let preflight = seeded(aligned)
+        feed(preflight, refreshed, 1)
+        exact(preflight, refreshed, "a pre-scroll compositor change aligns without a false gap")
+        for unexpected in [document(offset: 1), document(offset: 0, width: 481)] {
+            let kept = LongCaptureMotionEvidence(previous: initial, current: unexpected).initialSelectionBeforeScrolling()
+            check(samePixels(kept, initial), "a real shift or dimension change cannot replace the frozen start")
+        }
+        changed[3] -= 1
+        let alpha = image(changed, width: 480, height: 480)
+        check(LongCaptureMotionEvidence(previous: initial, current: alpha).initialSelectionBeforeScrolling() === initial,
+              "alpha changes are not RGB quantization")
+
         // The snapshot predates any live frame. A first live callback may already
         // contain integer or fractional rubber-band displacement, or never show
         // an exact return before normal forward scrolling begins.

@@ -23,7 +23,7 @@ struct PinnedImageDocument {
 
     func rendered() -> NSImage {
         let result = CaptureService.shared.composite(image: baseImage, annotations: annotations)
-        return CaptureService.shared.styledImage(result, useRoundedCorners: roundedCorners)
+        return CaptureService.shared.imageForPin(result, useRoundedCorners: roundedCorners)
     }
 }
 
@@ -31,6 +31,9 @@ final class PinnedImagePresentation: ObservableObject {
     @Published var image: NSImage
     @Published var opacity: Double = 1
     @Published var editor: OverlayViewModel?
+    // Borderless windows round to whole points. Keep odd pixel counts inside
+    // the integral window by allowing a half-point inset on Retina displays.
+    @Published var pixelContentSize: CGSize?
     /// Percent of the source image's logical size, shown briefly during zoom.
     @Published private(set) var zoomPercent: Int?
     private var zoomHideWorkItem: DispatchWorkItem?
@@ -86,6 +89,10 @@ class PinnedImageWindowController: NSWindowController, NSWindowDelegate {
     private var exportService: CaptureService?
     private var didTearDown = false
     private var minimumZoomScale: CGFloat = 0.1
+    private enum Sizing { case automatic, actualPixels, manual }
+    private var sizing: Sizing = .automatic
+    private var lastDisplayScale: CGFloat = 1
+    private let sourceScale: CGFloat
     var onClose: (() -> Void)?
 
     init(
@@ -101,6 +108,10 @@ class PinnedImageWindowController: NSWindowController, NSWindowDelegate {
         onEditAction: (() -> Void)? = nil,
         exportService: CaptureService? = nil
     ) {
+        // NSImage snapshot reps can report the current screen density even for
+        // a 1x capture. Read the underlying raster once, without keeping a copy.
+        let pixels = image.cgImage(forProposedRect: nil, context: nil, hints: nil)?.width
+        sourceScale = pixels.map { CGFloat($0) / max(1, image.size.width) } ?? 1
         self.presentation = PinnedImagePresentation(image: image)
         self.pinDocument = document ?? PinnedImageDocument(baseImage: image, roundedCorners: false)
         self.settings = settings
@@ -139,6 +150,7 @@ class PinnedImageWindowController: NSWindowController, NSWindowDelegate {
         }
         
         super.init(window: window)
+        lastDisplayScale = window.backingScaleFactor
         window.delegate = self
         
         let contentView = PinnedImageView(
@@ -162,6 +174,7 @@ class PinnedImageWindowController: NSWindowController, NSWindowDelegate {
             onEdit: displayMode == .pinned ? { [weak self] in self?.beginEditing() }
                 : onEditAction.map { action in { [weak self] in self?.close(); action() } },
             onResetSize: { [weak self] in self?.restoreOriginalSize() },
+            onActualPixels: { [weak self] in self?.showActualPixels() },
             onFinishEditing: { [weak self] in self?.finishEditing() },
             onMove: { [weak self] translation, ended in
                 self?.movePinFromPointer(translation: translation, ended: ended)
@@ -179,6 +192,10 @@ class PinnedImageWindowController: NSWindowController, NSWindowDelegate {
         }
         window.contentView = hosting
         window.setFrame(initialFrame, display: false)
+        // An editor can be moved between displays before the user creates the pin.
+        if displayMode == .pinned, sourceRect == nil, let screen, sourceScale != screen.backingScaleFactor {
+            applyPixelSize(displayScale: screen.backingScaleFactor, visibleFrame: screen.visibleFrame)
+        }
     }
     
     required init?(coder: NSCoder) {
@@ -362,10 +379,11 @@ class PinnedImageWindowController: NSWindowController, NSWindowDelegate {
     func zoom(by factor: CGFloat, at anchor: CGPoint) {
         guard displayMode == .pinned, let window,
               image.size.width > 0, image.size.height > 0, factor.isFinite, factor > 0 else { return }
+        useManualSize()
         let current = window.frame
         let scale = current.width / image.size.width
         let nextScale = min(8, max(minimumZoomScale, scale * factor))
-        let pixelScale = (window.screen ?? NSScreen.main)?.backingScaleFactor ?? 1
+        let pixelScale = window.backingScaleFactor
         func snap(_ value: CGFloat) -> CGFloat { (value * pixelScale).rounded() / pixelScale }
         // Snap before AppKit integralizes the frame: floating point values such as
         // 220.00000000003 otherwise gain a pixel and can move the anchor as well.
@@ -453,6 +471,7 @@ class PinnedImageWindowController: NSWindowController, NSWindowDelegate {
         )
         pinDragOffset = ended ? nil : offset
         window.setFrameOrigin(CGPoint(x: pointer.x - offset.width, y: pointer.y - offset.height))
+        if ended { syncDisplayScale() }
     }
 
     /// Translation is in immutable image coordinates, not in the zoomed window.
@@ -483,7 +502,10 @@ class PinnedImageWindowController: NSWindowController, NSWindowDelegate {
         window.setFrameOrigin(CGPoint(x: origin.x + translation.width * editorDragScale,
                                      y: origin.y - translation.height * editorDragScale))
         positionEditorPanel()
-        if ended { editorDragOrigin = nil }
+        if ended {
+            editorDragOrigin = nil
+            syncDisplayScale()
+        }
     }
 
     func saveEditingPin() {
@@ -532,6 +554,59 @@ class PinnedImageWindowController: NSWindowController, NSWindowDelegate {
         return draft.rendered()
     }
 
+    private func useManualSize() {
+        sizing = .manual
+        if presentation.pixelContentSize != nil { presentation.pixelContentSize = nil }
+    }
+
+    func windowWillStartLiveResize(_ notification: Notification) { useManualSize() }
+
+    func windowDidChangeBackingProperties(_ notification: Notification) { syncDisplayScale() }
+
+    private func syncDisplayScale() {
+        guard let window, let screen = window.screen else { return }
+        adaptToDisplay(scale: window.backingScaleFactor, visibleFrame: screen.visibleFrame)
+    }
+
+    // Re-evaluate on mouse-up as well: the backing can switch mid-drag, while
+    // pointer offsets and the editing coordinate system still use the old size.
+    func adaptToDisplay(scale: CGFloat, visibleFrame: CGRect) {
+        guard displayMode == .pinned, !didTearDown, scale.isFinite, scale > 0,
+              pinDragOffset == nil, editorDragOrigin == nil, scale != lastDisplayScale else { return }
+        lastDisplayScale = scale
+        guard sizing != .manual else { return }
+        applyPixelSize(displayScale: scale, visibleFrame: visibleFrame)
+    }
+
+    func showActualPixels() {
+        guard displayMode == .pinned, !didTearDown, let window else { return }
+        sizing = .actualPixels
+        lastDisplayScale = window.backingScaleFactor
+        applyPixelSize(displayScale: lastDisplayScale, visibleFrame: window.screen?.visibleFrame ?? window.frame)
+    }
+
+    private func applyPixelSize(displayScale: CGFloat, visibleFrame: CGRect) {
+        guard let window, image.size.width > 0, image.size.height > 0, !visibleFrame.isEmpty else { return }
+        let native = ImagePixelScale.zoom(source: sourceScale, display: displayScale)
+        // Automatic moves keep the entire pin accessible. Explicit 1:1 may be
+        // larger than the screen, with its top-right controls kept in reach.
+        let fit = min(visibleFrame.width / image.size.width, visibleFrame.height / image.size.height)
+        let scale = sizing == .automatic ? min(native, fit) : native
+        let content = CGSize(width: max(1, (image.size.width * scale * displayScale).rounded()) / displayScale,
+                             height: max(1, (image.size.height * scale * displayScale).rounded()) / displayScale)
+        let size = CGSize(width: ceil(content.width), height: ceil(content.height))
+        presentation.pixelContentSize = content == size ? nil : content
+        // Round the signed offset symmetrically so odd widths do not drift on round trips.
+        let dx = ((window.frame.width - size.width) / 2).rounded(.towardZero)
+        let dy = ((window.frame.height - size.height) / 2).rounded(.towardZero)
+        let x = min(max(window.frame.minX + dx, visibleFrame.minX), visibleFrame.maxX - size.width)
+        let y = min(max(window.frame.minY + dy, visibleFrame.minY), visibleFrame.maxY - size.height)
+        let frame = CGRect(origin: CGPoint(x: x, y: y), size: size)
+        window.setFrame(frame, display: true, animate: false)
+        presentation.showZoom(percent: Int((scale * 100).rounded()))
+        positionEditorPanel()
+    }
+
     func windowDidMove(_ notification: Notification) { positionEditorPanel() }
     func windowDidResize(_ notification: Notification) { positionEditorPanel() }
     func windowWillClose(_ notification: Notification) {
@@ -576,6 +651,46 @@ final class PinnedImageHostingView: NSHostingView<PinnedImageView> {
         rootView.displayMode == .pinned || super.acceptsFirstMouse(for: event)
     }
 
+    // SwiftUI's context menu responder can keep its menu delegate and a
+    // snapshot of the image alive after close. NSMenuItem targets are weak.
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        func add(_ title: String, _ action: Selector, tag: Int = 0) {
+            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.tag = tag
+        }
+        add("关闭", #selector(closeImage))
+        add("复制", #selector(copyImage))
+        menu.addItem(.separator())
+        add("保存...", #selector(saveImage))
+        if rootView.displayMode == .pinned {
+            menu.addItem(.separator())
+            add(rootView.presentation.editor == nil ? "编辑标注" : "结束编辑", #selector(toggleImageEditing))
+            add("实际像素 1:1", #selector(showPixels))
+            add("恢复原始大小", #selector(resetImageSize))
+        }
+        menu.addItem(.separator())
+        for percent in [100, 80, 50, 30] {
+            add("透明度: \(percent)%", #selector(changeImageOpacity(_:)), tag: percent)
+        }
+        return menu
+    }
+
+    @objc private func closeImage() { rootView.onClose() }
+    @objc private func copyImage() { rootView.onCopy() }
+    @objc private func saveImage() { rootView.onSave() }
+    @objc private func showPixels() { rootView.onActualPixels() }
+    @objc private func resetImageSize() { rootView.onResetSize() }
+    @objc private func toggleImageEditing() {
+        if rootView.presentation.editor == nil { rootView.onEdit?() }
+        else { rootView.onFinishEditing() }
+    }
+    @objc private func changeImageOpacity(_ sender: NSMenuItem) {
+        rootView.presentation.setOpacity(Double(sender.tag) / 100)
+    }
+
     func isImagePoint(_ pointInWindow: CGPoint) -> Bool {
         var target = super.hitTest(convert(pointInWindow, from: nil))
         while let view = target, view !== self {
@@ -610,6 +725,7 @@ struct PinnedImageView: View {
     var onSaveAs: () -> Void
     var onEdit: (() -> Void)? = nil
     var onResetSize: () -> Void = {}
+    var onActualPixels: () -> Void = {}
     var onFinishEditing: () -> Void = {}
     var onMove: (CGSize, Bool) -> Void = { _, _ in }
     var onEditorMove: (CGSize, Bool) -> Void = { _, _ in }
@@ -640,24 +756,27 @@ struct PinnedImageView: View {
             } else {
                 Color.black.opacity(0.001)
                 
-                if let model = presentation.editor {
-                    GeometryReader { geometry in
-                        OverlayView(viewModel: model, showsToolbar: false, imageOpacity: opacity,
-                                    onBlankCanvasDrag: onEditorMove)
-                            .frame(width: image.size.width, height: image.size.height)
-                            .scaleEffect(geometry.size.width / image.size.width, anchor: .topLeading)
-                            .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
+                Group {
+                    if let model = presentation.editor {
+                        GeometryReader { geometry in
+                            OverlayView(viewModel: model, showsToolbar: false, imageOpacity: opacity,
+                                        onBlankCanvasDrag: onEditorMove)
+                                .frame(width: image.size.width, height: image.size.height)
+                                .scaleEffect(geometry.size.width / image.size.width, anchor: .topLeading)
+                                .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
+                        }
+                    } else {
+                        Image(nsImage: image).resizable().aspectRatio(contentMode: .fit).opacity(opacity)
+                            .contentShape(Rectangle())
+                            .gesture(
+                                DragGesture(minimumDistance: 3, coordinateSpace: .global)
+                                    .onChanged { onMove($0.translation, false) }
+                                    .onEnded { onMove($0.translation, true) }
+                                    .exclusively(before: TapGesture(count: 2).onEnded { onPinDoubleClick() })
+                            )
                     }
-                } else {
-                    Image(nsImage: image).resizable().aspectRatio(contentMode: .fit).opacity(opacity)
-                        .contentShape(Rectangle())
-                        .gesture(
-                            DragGesture(minimumDistance: 3, coordinateSpace: .global)
-                                .onChanged { onMove($0.translation, false) }
-                                .onEnded { onMove($0.translation, true) }
-                                .exclusively(before: TapGesture(count: 2).onEnded { onPinDoubleClick() })
-                        )
                 }
+                .frame(width: presentation.pixelContentSize?.width, height: presentation.pixelContentSize?.height)
             }
             
             if displayMode == .longCapturePreview {
@@ -697,32 +816,6 @@ struct PinnedImageView: View {
                 .shadow(color: .black.opacity(0.12), radius: 8, x: 0, y: 4)
                 .padding(20)
             }
-        }
-        .contextMenu {
-            Button("关闭") {
-                onClose()
-            }
-            Button("复制") {
-                onCopy()
-            }
-            Divider()
-            Button("保存...") {
-                onSave()
-            }
-            if displayMode == .pinned {
-                Divider()
-                if presentation.editor != nil {
-                    Button("结束编辑", action: onFinishEditing)
-                } else {
-                    Button("编辑标注") { onEdit?() }
-                }
-                Button("恢复原始大小", action: onResetSize)
-            }
-            Divider()
-            Button("透明度: 100%") { presentation.setOpacity(1.0) }
-            Button("透明度: 80%") { presentation.setOpacity(0.8) }
-            Button("透明度: 50%") { presentation.setOpacity(0.5) }
-            Button("透明度: 30%") { presentation.setOpacity(0.3) }
         }
         .overlay(alignment: .top) {
             if displayMode == .pinned, let zoomPercent = presentation.zoomPercent {

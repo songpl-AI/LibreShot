@@ -137,8 +137,20 @@ struct LongCaptureEngineChecks {
         incomplete(gap, "repeated real gap beyond viewport cannot export accepted prefix")
         _ = feed(gap, document(offset: 120), 4)
         _ = feed(gap, document(offset: 240), 5)
-        exact(gap, document(offset: 0, height: 720),
-              "returning to exact frontier after gap restores complete document")
+        incomplete(gap, "a recovered frontier cannot prove what was seen past the gap")
+        let partial = try? gap.renderFinalImage(allowUnverifiedRange: true)
+        check(partial?.cgImage(forProposedRect: nil, context: nil, hints: nil).map {
+            samePixels($0, document(offset: 0, height: 720))
+        } == true, "explicit partial export restores the exact connected rows")
+
+        // The jump reached 1500. Covering only an intermediate position
+        // must not clear the alert. Walking through 1500 with verified seams can.
+        for (index, offset) in [420, 600, 780, 960, 1140, 1320].enumerated() {
+            _ = feed(gap, document(offset: offset), index + 6)
+        }
+        incomplete(gap, "partial backfill cannot silently clear a previous gap")
+        _ = feed(gap, document(offset: 1500), 12)
+        exact(gap, document(offset: 0, height: 1980), "complete backfill recovers the full document without confirmation")
 
         let ambiguous = LongCaptureFrameAccumulator()
         _ = feed(ambiguous, periodic(offset: 0), 0)

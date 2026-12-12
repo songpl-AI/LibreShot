@@ -31,6 +31,7 @@ private final class ScriptedFrameSource: LongCaptureFrameSource, @unchecked Send
 struct LongCaptureFinishRetryChecks {
     @MainActor static func main() async {
         do {
+            try await confirmRecoveredRange()
             try await reconnectAfterMissingRows()
             try await waitForStableFinish()
             try await cancelAfterRetry()
@@ -40,6 +41,37 @@ struct LongCaptureFinishRetryChecks {
             print("FAIL: \(error)")
             exit(1)
         }
+    }
+
+    @MainActor private static func confirmRecoveredRange() async throws {
+        let source = ScriptedFrameSource()
+        let session = try makeSession(source)
+        try await session.start()
+        for (time, offset) in [80, 1000, 80, 160].enumerated() {
+            source.send(frame(offset: offset, time: Double(time + 1)))
+        }
+        source.finalFrame = frame(offset: 160, time: 5)
+        guard case .resumedCapture = try await session.finish(),
+              session.progress.warning?.contains("仅保存") == true else {
+            throw CheckFailure("returning to connected rows must not silently discard an unobserved interval")
+        }
+        source.send(frame(offset: 240, time: 6))
+        source.finalFrame = frame(offset: 240, time: 7)
+        guard case .resumedCapture = try await session.finish(),
+              session.progress.warning?.contains("仅保存") == true else {
+            throw CheckFailure("an extended range requires its own confirmation")
+        }
+        source.finalFrame = frame(offset: 1600, time: 8)
+        guard case .resumedCapture = try await session.finish(),
+              session.progress.warning?.contains("滚回") == true else {
+            throw CheckFailure("a pending confirmation cannot bypass an unmatched final frame")
+        }
+        source.finalFrame = frame(offset: 240, time: 9)
+        guard case .resumedCapture = try await session.finish() else {
+            throw CheckFailure("a new gap invalidates the earlier confirmation")
+        }
+        try expectExactImage(try await session.finish(), height: 560)
+        print("PASS: a second Finish explicitly accepts only the unchanged connected range")
     }
 
     @MainActor private static func reconnectAfterMissingRows() async throws {
@@ -59,6 +91,10 @@ struct LongCaptureFinishRetryChecks {
         source.send(frame(offset: 80, time: 3))
         source.send(frame(offset: 160, time: 4))
         source.finalFrame = frame(offset: 160, time: 5)
+        guard case .resumedCapture = try await session.finish(),
+              session.progress.warning?.contains("仅保存") == true else {
+            throw CheckFailure("after a gap, the connected range must be confirmed")
+        }
         try expectExactImage(try await session.finish(), height: 480)
         guard session.status == .completed, !source.isRunning else {
             throw CheckFailure("completed Finish must leave the stream stopped")

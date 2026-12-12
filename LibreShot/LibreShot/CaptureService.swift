@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import ScreenCaptureKit
 import CoreImage
 import CoreGraphics
@@ -327,7 +328,11 @@ class CaptureService {
         return wrotePNG || wroteTIFF
     }
     
-    func crop(image: NSImage, to rect: CGRect, displayID: CGDirectDisplayID? = nil) -> NSImage? {
+    // Match the capture and display format for pins to avoid extra RGBA conversion buffers.
+    private static let pinBitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+
+    func crop(image: NSImage, to rect: CGRect, displayID: CGDirectDisplayID? = nil,
+              forPin: Bool = false) -> NSImage? {
         guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
         guard let geometry = cropGeometry(image: cgImage, to: rect, displayID: displayID) else { return nil }
         guard let croppedCGImage = cgImage.cropping(to: geometry.pixels) else {
@@ -336,10 +341,12 @@ class CaptureService {
         }
 
         // A CGImage crop can retain the entire display backing store while the selection is open.
+        let format = forPin ? Self.pinBitmapInfo
+            : CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
         guard let context = CGContext(data: nil, width: croppedCGImage.width, height: croppedCGImage.height,
                                       bitsPerComponent: 8, bytesPerRow: 0,
                                       space: croppedCGImage.colorSpace ?? exportColorSpace,
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue) else {
+                                      bitmapInfo: format) else {
             return nil
         }
         context.interpolationQuality = .none
@@ -554,7 +561,7 @@ class CaptureService {
 
         // Claim before copying: queued frames after the first one allocate no
         // additional full-screen buffers, even while startCapture is finishing.
-        guard let image = CaptureFrameImage.copy(from: imageBuffer) else {
+        guard let image = CaptureFrameImage.copy(from: imageBuffer, snapshot: true) else {
             request.fail(CaptureServiceError.imageConversionFailed)
             return
         }
@@ -584,7 +591,8 @@ class CaptureService {
         if reuseExportPixels, !opaque,
            cgImage.colorSpace?.name == CGColorSpace.sRGB,
            cgImage.bitsPerComponent == 8, cgImage.bitsPerPixel == 32,
-           cgImage.alphaInfo == .premultipliedLast, cgImage.decode == nil,
+           cgImage.alphaInfo == .premultipliedLast || cgImage.bitmapInfo.rawValue == Self.pinBitmapInfo,
+           cgImage.decode == nil,
            !cgImage.bitmapInfo.contains(.floatComponents) {
             let bitmap = NSBitmapImageRep(cgImage: cgImage)
             bitmap.size = image.size
@@ -642,14 +650,23 @@ class CaptureService {
         min(16, size.width / 2, size.height / 2)
     }
 
-    /// Apply the final outline after annotation compositing, in physical pixels.
     func styledImage(_ image: NSImage, useRoundedCorners: Bool? = nil) -> NSImage {
-        guard (useRoundedCorners ?? settings.useRoundedCorners),
-              let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+        guard useRoundedCorners ?? settings.useRoundedCorners else { return image }
+        return roundedImage(image, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    }
+
+    func imageForPin(_ image: NSImage, useRoundedCorners: Bool? = nil) -> NSImage {
+        guard useRoundedCorners ?? exportRoundedCorners ?? settings.useRoundedCorners else { return image }
+        return roundedImage(image, bitmapInfo: Self.pinBitmapInfo)
+    }
+
+    /// Apply the final outline after annotation compositing, in physical pixels.
+    private func roundedImage(_ image: NSImage, bitmapInfo: UInt32) -> NSImage {
+        guard let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
               image.size.width > 0, image.size.height > 0,
               let context = CGContext(data: nil, width: source.width, height: source.height,
                                       bitsPerComponent: 8, bytesPerRow: 0, space: exportColorSpace,
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return image }
+                                      bitmapInfo: bitmapInfo) else { return image }
         let rect = CGRect(x: 0, y: 0, width: source.width, height: source.height)
         let radius = Self.screenshotCornerRadius(for: image.size)
         let radiusX = radius * CGFloat(source.width) / image.size.width
@@ -796,7 +813,20 @@ nonisolated enum SingleFrameCaptureLifecycle {
 /// ScreenCaptureKit is configured for BGRA. Copying its native pixels preserves
 /// their color profile and alpha without starting CoreImage/Metal for a screenshot.
 nonisolated enum CaptureFrameImage {
-    nonisolated static func copy(from buffer: CVPixelBuffer, pixelRect: CGRect? = nil) -> CGImage? {
+    // A large, single-shot preview can leave tens of MiB in malloc after the last
+    // image dies. Let Data own an anonymous mapping for the provider's lifetime.
+    // Keep the reusable heap path for small images and continuous scroll frames.
+    private static func pixelStorage(count: Int, snapshot: Bool) -> Data {
+        if snapshot, count >= 4 * 1024 * 1024,
+           let address = mmap(nil, count, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0),
+           address != MAP_FAILED {
+            return Data(bytesNoCopy: address, count: count, deallocator: .unmap)
+        }
+        return Data(count: count)
+    }
+
+    nonisolated static func copy(from buffer: CVPixelBuffer, pixelRect: CGRect? = nil,
+                                 snapshot: Bool = false) -> CGImage? {
         guard CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_32BGRA,
               !CVPixelBufferIsPlanar(buffer),
               CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else { return nil }
@@ -816,7 +846,7 @@ nonisolated enum CaptureFrameImage {
         let outputWidth = Int(rect.width), outputHeight = Int(rect.height)
         let outputStride = outputWidth * 4
         guard outputHeight <= Int.max / outputStride else { return nil }
-        var pixels = Data(count: outputStride * outputHeight)
+        var pixels = pixelStorage(count: outputStride * outputHeight, snapshot: snapshot)
         pixels.withUnsafeMutableBytes { destination in
             guard let address = destination.baseAddress else { return }
             for row in 0..<outputHeight {

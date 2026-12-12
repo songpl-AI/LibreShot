@@ -195,6 +195,7 @@ class OverlayWindowController: NSWindowController {
         // A normal screenshot freezes open menus before the overlay takes focus.
         let previewImageLoader = self.previewImageLoader
         let requestedDisplayID = getCurrentDisplayID()
+        let requestedWidth = targetScreen?.frame.width
         previewTask = Task { [weak self] in
             guard let self else { return }
             defer { if self.previewRequestID == requestID { self.previewTask = nil } }
@@ -223,10 +224,8 @@ class OverlayWindowController: NSWindowController {
                 try Task.checkCancellation()
                 let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
                 
-                // Calculate scale factor from the captured image (Pixels) vs Screen Frame (Points)
-                let pixelWidth = CGFloat(cgImage?.width ?? Int(image.size.width))
-                let screenWidth = self.window?.screen?.frame.width ?? NSScreen.main?.frame.width ?? pixelWidth
-                let scale = pixelWidth / screenWidth
+                let scale = Self.previewScale(pixelWidth: cgImage?.width,
+                                              targetWidth: requestedWidth ?? image.size.width)
                 
                 await MainActor.run {
                     guard self.previewRequestID == requestID else { return }
@@ -330,9 +329,7 @@ class OverlayWindowController: NSWindowController {
                     )
                 }
                 let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
-                let pixelWidth = CGFloat(cgImage?.width ?? Int(image.size.width))
-                let screenWidth = screen.frame.width
-                let scale = screenWidth > 0 ? pixelWidth / screenWidth : 1
+                let scale = Self.previewScale(pixelWidth: cgImage?.width, targetWidth: screen.frame.width)
                 await MainActor.run {
                     guard let pending = self.pendingAdoption, pending.screen === screen else { return }
                     self.pendingAdoption = nil
@@ -364,6 +361,12 @@ class OverlayWindowController: NSWindowController {
         window.layoutIfNeeded()
         NSAnimationContext.endGrouping()
         viewModel.updatePreviewImage(image, scale: scale)
+    }
+
+    // The overlay window can still report the previous screen while a new preview loads.
+    static func previewScale(pixelWidth: Int?, targetWidth: CGFloat) -> CGFloat {
+        guard let pixelWidth, pixelWidth > 0, targetWidth.isFinite, targetWidth > 0 else { return 1 }
+        return CGFloat(pixelWidth) / targetWidth
     }
 
     private static func displayID(of screen: NSScreen) -> CGDirectDisplayID? {
@@ -410,18 +413,45 @@ class OverlayWindowController: NSWindowController {
         onError: ((Error) -> Void)?,
         onCancel: @escaping () -> Void
     ) {
-        guard captureGeneration == generation, longCaptureSession == nil else { return }
-        guard let overlayWindow = window as? OverlayWindow,
-              let region = makeLongCaptureRegion(from: rect) else {
+        guard captureGeneration == generation, longCaptureSession == nil, longCaptureStartTask == nil,
+              let region = makeLongCaptureRegion(from: rect) else { return }
+        guard let preview = viewModel.previewImage,
+              let frozen = LongCaptureInitialFrameSource.selection(from: preview, region: region) else {
+            finishOverlaySession()
+            onCancel()
+            onError?(LongCaptureError.noStableFrame)
             return
         }
-        
+
+        // A normal screenshot freezes menus before ordering the overlay front.
+        // Refresh just the selection with the overlay excluded while it still
+        // intercepts input. A direct long screenshot already prepared its preview.
+        let geometry = LongCaptureStreamGeometry(region: region, displayPixelWidth: preview.width,
+                                                  displayPixelHeight: preview.height)
+        let refresh = currentCaptureMode == .normal && previewImageLoader == nil
+        viewModel.longCaptureStatusText = "正在对齐首帧"
+        longCaptureStartTask = Task { @MainActor [weak self] in
+            guard let self, self.captureGeneration == generation, !Task.isCancelled else { return }
+            var initial = frozen
+            if refresh, let geometry,
+               let image = try? await self.previewCaptureService.captureDisplayImage(
+                    displayID: region.displayID, sourceRect: geometry.sourceRect,
+                    excludingWindowIDs: self.overlayWindowNumbersToExclude, requireWindowExclusion: true),
+               let candidate = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                initial = LongCaptureMotionEvidence(previous: frozen, current: candidate).initialSelectionBeforeScrolling()
+            }
+            guard !Task.isCancelled, self.captureGeneration == generation else { return }
+            await self.beginLongCapture(region: region, initialImage: initial, generation: generation,
+                                        onFinish: onFinish, onError: onError, onCancel: onCancel)
+        }
+    }
+
+    private func beginLongCapture(region: LongCaptureRegion, initialImage: CGImage, generation: UUID,
+                                  onFinish: ((NSImage) -> Void)?, onError: ((Error) -> Void)?,
+                                  onCancel: @escaping () -> Void) async {
+        guard let overlayWindow = window as? OverlayWindow else { return }
         let session: LongCaptureSession
         do {
-            guard let preview = viewModel.previewImage,
-                  let initialImage = LongCaptureInitialFrameSource.selection(from: preview, region: region) else {
-                throw LongCaptureError.noStableFrame
-            }
             session = try LongCaptureSession(region: region, initialImage: initialImage)
         } catch {
             finishOverlaySession()
@@ -456,21 +486,16 @@ class OverlayWindowController: NSWindowController {
         popCrosshairCursor()
         reactivatePreviousApplication()
         
-        longCaptureStartTask = Task { [weak self] in
-            guard let self else { return }
-            do {
-                try await session.start()
-            } catch {
-                await MainActor.run {
-                    guard self.captureGeneration == generation, self.longCaptureSession === session else { return }
-                    self.finishOverlaySession()
-                    onCancel()
-                    onError?(error)
-                }
-            }
+        do {
+            try await session.start()
+        } catch {
+            guard captureGeneration == generation, longCaptureSession === session else { return }
+            finishOverlaySession()
+            onCancel()
+            onError?(error)
         }
     }
-    
+
     private func finishLongCapture(
         generation: UUID,
         onFinish: ((NSImage) -> Void)?,
@@ -780,6 +805,7 @@ class OverlayWindowController: NSWindowController {
         
         let previewImageLoader = self.previewImageLoader
         let requestedDisplayID = getCurrentDisplayID()
+        let requestedWidth = targetScreen?.frame.width
         previewTask = Task { [weak self] in
             guard let self else { return }
             defer { if self.previewRequestID == requestID { self.previewTask = nil } }
@@ -794,10 +820,8 @@ class OverlayWindowController: NSWindowController {
                 try Task.checkCancellation()
                 let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
                 
-                // Calculate scale factor from the captured image (Pixels) vs Screen Frame (Points)
-                let pixelWidth = CGFloat(cgImage?.width ?? Int(image.size.width))
-                let screenWidth = self.window?.screen?.frame.width ?? NSScreen.main?.frame.width ?? pixelWidth
-                let scale = pixelWidth / screenWidth
+                let scale = Self.previewScale(pixelWidth: cgImage?.width,
+                                              targetWidth: requestedWidth ?? image.size.width)
                 
                 await MainActor.run {
                     guard self.previewRequestID == requestID else { return }

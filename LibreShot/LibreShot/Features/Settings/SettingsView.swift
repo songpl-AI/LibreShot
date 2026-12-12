@@ -338,8 +338,8 @@ struct GeneralSettingsView: View {
                         // 2. Corner Radius
                         SettingsRow("截图样式:") {
                             Picker("", selection: $settings.useRoundedCorners) {
-                                Text("圆角").tag(true)
                                 Text("直角").tag(false)
+                                Text("圆角").tag(true)
                             }
                             .pickerStyle(.radioGroup)
                             .horizontalRadioGroupLayout()

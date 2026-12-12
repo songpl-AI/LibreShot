@@ -15,6 +15,36 @@ import SwiftUI
             return result
         }
         let bounds = CGRect(x: 0, y: 0, width: 900, height: 700)
+        func arrow(_ code: UInt16, repeating: Bool = false, flags: NSEvent.ModifierFlags = [.numericPad, .function]) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 1,
+                             windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "",
+                             isARepeat: repeating, keyCode: code)!
+        }
+        let keys = model()
+        let bitmap = CGContext(data: nil, width: 1800, height: 1400, bitsPerComponent: 8, bytesPerRow: 0,
+                               space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        keys.updatePreviewImage(bitmap.makeImage(), scale: 2)
+        let initial = keys.selectionRect
+        precondition(keys.performEditorShortcut(arrow(124)), "Right should nudge the crop")
+        precondition(keys.selectionRect == initial.offsetBy(dx: 0.5, dy: 0))
+        precondition(keys.performEditorShortcut(arrow(125, repeating: true)))
+        precondition(keys.selectionRect == initial.offsetBy(dx: 0.5, dy: 0.5))
+        precondition(keys.performEditorShortcut(arrow(123)) && keys.performEditorShortcut(arrow(126)))
+        precondition(keys.selectionRect == initial)
+        precondition(!keys.performEditorShortcut(arrow(124), textResponder: true))
+        precondition(!keys.performEditorShortcut(arrow(124, flags: .command)))
+        keys.captureMode = .imageEditor
+        precondition(!keys.performEditorShortcut(arrow(124)))
+        keys.captureMode = .normal
+        keys.state = .longCapturing
+        precondition(!keys.performEditorShortcut(arrow(124)))
+        keys.state = .editing
+        keys.selectionRect = CGRect(x: 600, y: 500, width: 300, height: 200)
+        precondition(keys.performEditorShortcut(arrow(124)) && keys.performEditorShortcut(arrow(125)))
+        precondition(keys.selectionRect.maxX == 900 && keys.selectionRect.maxY == 700)
+        keys.previewScale = 1
+        precondition(keys.performEditorShortcut(arrow(123)) && keys.selectionRect.minX == 599)
+        print("PASS: native pixel nudges, repeat, focus, editor, capture and bounds")
         let crop = model()
         let edge = CGPoint(x: 100, y: 150)
         precondition(crop.acceptsOverlayDrag(from: edge, excluding: CGRect(x: 100, y: 308, width: 300, height: 40)))
@@ -52,6 +82,10 @@ import SwiftUI
         let rectangle = annotated.annotations[0]
         annotated.setLineWidth(9)
         annotated.selectTool(nil)
+        annotated.updatePreviewImage(bitmap.makeImage(), scale: 2)
+        precondition(annotated.performEditorShortcut(arrow(124)))
+        precondition(annotated.annotations[0].startPoint.x == rectangle.startPoint.x + 0.5)
+        precondition(annotated.performEditorShortcut(arrow(123)))
         let empty = CGPoint(x: 310, y: 220)
         precondition(annotated.handleSelectionMoveDrag(from: empty, to: CGPoint(x: 360, y: 250), within: bounds))
         precondition(annotated.annotations[0].startPoint == CGPoint(x: rectangle.startPoint.x + 50, y: rectangle.startPoint.y + 30), "Crop movement carries annotations with it")

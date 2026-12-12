@@ -3,10 +3,19 @@ import AppKit
 /// The native-pixel selection expressed in ScreenCaptureKit's display-local,
 /// top-left logical coordinates. Deriving it from the old integral pixel crop
 /// keeps selection rounding and display-edge clipping consistent.
-struct LongCaptureStreamGeometry {
+nonisolated struct LongCaptureStreamGeometry {
     let sourceRect: CGRect
     let width: Int
     let height: Int
+
+    // Leave room for matching and seam verification. Measured P95 was
+    // ~35 ms at 1280x800 and ~55 ms at 2000x1120. Keep the existing
+    // 100 ms interval above the largest profiled viewport.
+    var minimumFrameInterval: CFTimeInterval {
+        if width <= 1280 * 800 / height { return 1.0 / 20 }
+        if width <= 2000 * 1120 / height { return 1.0 / 15 }
+        return 1.0 / 10
+    }
 
     init?(region: LongCaptureRegion, displayPixelWidth: Int, displayPixelHeight: Int) {
         let frame = region.screenFrame

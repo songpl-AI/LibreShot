@@ -31,6 +31,7 @@ final class LongCaptureSession: ObservableObject {
     private var progressPublicationQueued = false
     // Owned by the output queue until finish drains it. UI delivery is coalesced separately.
     private var lastObservedProgress: LongCaptureProgress?
+    private var awaitingRangeConfirmation = false
     #if DEBUG
     private var lastReportedFrameCount = 0
     #endif
@@ -103,17 +104,23 @@ final class LongCaptureSession: ObservableObject {
             guard let frames else { throw LongCaptureError.noStableFrame }
             if let finalFrame {
                 let finalProgress = frames.process(frame: finalFrame)
-                if let finalProgress { lastObservedProgress = finalProgress }
+                if let finalProgress { record(finalProgress) }
                 diagnosticTrace.event("event=finish-final-observation ts=\(finalFrame.timestamp) unmatched=\(finalProgress?.warning != nil) height=\(finalProgress?.appendedPixelHeight ?? 0)")
             }
-            image = try frames.renderFinalImage()
+            image = try frames.renderFinalImage(allowUnverifiedRange: awaitingRangeConfirmation)
             try Task.checkCancellation()
         } catch {
             diagnosticTrace.event("event=finish-ended outcome=\(LongCaptureTrace.errorLabel(error)) elapsedMs=\(diagnosticTrace.elapsed(since: finishStart))")
             var terminalError = error
             if let frames, let warning = Self.retryWarning(for: error, independentScroll: frames.independentScrollWarning), !Task.isCancelled {
                 do {
-                    try await resumeAfterFailedFinish(warning: warning)
+                    if case LongCaptureError.incompleteCapture = error, frames.requiresRangeConfirmation {
+                        awaitingRangeConfirmation = true
+                        try await resumeAfterFailedFinish(warning: "可能漏截，再按完成仅保存已接部分")
+                    } else {
+                        awaitingRangeConfirmation = false
+                        try await resumeAfterFailedFinish(warning: warning)
+                    }
                     return .resumedCapture
                 } catch {
                     terminalError = error
@@ -192,10 +199,17 @@ final class LongCaptureSession: ObservableObject {
         }
     }
     
+    private func record(_ progress: LongCaptureProgress) {
+        if progress.warning != nil || progress.appendedPixelHeight != lastObservedProgress?.appendedPixelHeight {
+            awaitingRangeConfirmation = false
+        }
+        lastObservedProgress = progress
+    }
+
     private func handle(frame: LongCaptureFrame) {
         guard captureService.isRunning else { return }
         guard let progress = frames?.process(frame: frame), progress != lastObservedProgress else { return }
-        lastObservedProgress = progress
+        record(progress)
         #if DEBUG
         if progress.acceptedFrameCount > lastReportedFrameCount {
             lastReportedFrameCount = progress.acceptedFrameCount

@@ -3,10 +3,10 @@ import AppKit
 @main
 struct VisualWorkflowChecks {
     @MainActor static func main() async throws {
-        let layout = ToolbarLayout(items: ToolbarItem.allCases, availableWidth: 660)
-        precondition(layout.rows == [ToolbarItem.allCases] && layout.size.height == 42 && layout.size.width == 636,
-                     "All enabled actions should fit on a single desktop-width row")
-        print("PASS: full screenshot toolbar fits one row without a More menu")
+        let layout = ToolbarLayout(items: ToolbarItem.defaultOrder, availableWidth: 660)
+        precondition(layout.rows == [ToolbarItem.defaultOrder] && layout.size.height == 42 && layout.size.width == 636,
+                     "Default actions should fit on a single desktop-width row")
+        print("PASS: default screenshot toolbar fits one row without a More menu")
         for width: CGFloat in [220, 300, 460, 620, 660, 1440] {
             let compact = ToolbarLayout(items: ToolbarItem.allCases, availableWidth: width)
             precondition(compact.size.width <= width && compact.rows.flatMap { $0 } == ToolbarItem.allCases)
@@ -32,6 +32,21 @@ struct VisualWorkflowChecks {
         let small = ImageEditorViewportLayout(imageSize: CGSize(width: 220, height: 150), viewport: CGSize(width: 800, height: 600), mode: .fitImage, zoom: 1)
         precondition(small.zoom == 1 && small.imageOrigin == CGPoint(x: 290, y: 225))
         print("PASS: long images fit width after resize; full-image and small-image modes center without distortion")
+        for source: CGFloat in [1, 2] {
+            for display: CGFloat in [1, 2] {
+                let logical = CGSize(width: 601, height: 301)
+                let viewport = CGSize(width: 803, height: 602)
+                let layout = ImageEditorViewportLayout(imageSize: logical, viewport: viewport,
+                    mode: .actualPixels, zoom: 1.25, sourceScale: source, displayScale: display)
+                precondition(layout.zoom * display == source)
+                precondition((layout.imageOrigin.x * display).rounded() == layout.imageOrigin.x * display)
+                precondition((layout.imageOrigin.y * display).rounded() == layout.imageOrigin.y * display)
+                let manual = ImageEditorViewportLayout(imageSize: logical, viewport: viewport,
+                    mode: .custom, zoom: 1.25, sourceScale: source, displayScale: display)
+                precondition(manual.zoom == 1.25)
+            }
+        }
+        print("PASS: 1:1 maps source pixels to backing pixels on both screens and leaves custom zoom alone")
         let colored = NSImage(size: CGSize(width: 400, height: 100))
         colored.lockFocus()
         NSColor.white.setFill()
@@ -99,7 +114,7 @@ struct VisualWorkflowChecks {
             precondition(model.translationSource == nil && model.translatedSelection == nil && model.canExportSelection)
             model.confirmImageTranslation()
             model.reset()
-            precondition(model.translationSource == nil && !model.showsTranslationControls)
+            precondition(model.translationSource == nil && model.imageTranslationModel == nil && model.translatedSelection == nil)
             print("PASS: translation stays in selection, preserves annotations/Retina coordinates, blocks incomplete exports, switches original and invalidates stale crops")
         }
     }

@@ -20,6 +20,13 @@ struct PointerFollowChecks {
             screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
         }
 
+        precondition(OverlayWindowController.previewScale(pixelWidth: 2560, targetWidth: 2560) == 1)
+        precondition(OverlayWindowController.previewScale(pixelWidth: 3024, targetWidth: 1512) == 2)
+        precondition(OverlayWindowController.previewScale(pixelWidth: 3840, targetWidth: 1920) == 2)
+        precondition(OverlayWindowController.previewScale(pixelWidth: nil, targetWidth: 1920) == 1)
+        precondition(OverlayWindowController.previewScale(pixelWidth: 3840, targetWidth: 0) == 1)
+        print("PASS: preview scale follows the requested display width for 1x, 2x and missing inputs")
+
         let screens = NSScreen.screens
         guard screens.count > 1 else {
             print("SKIP: single-display host, pointer following needs at least two screens")

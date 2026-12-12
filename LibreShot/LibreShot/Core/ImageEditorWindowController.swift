@@ -230,9 +230,10 @@ struct ImageEditorView: View {
                     Menu {
                         Button("适合宽度") { fit(.fitWidth) }
                         Button("显示全图") { fit(.fitImage) }
-                        Button("100%") { setZoom(1) }
+                        Button("实际像素 1:1") { fit(.actualPixels) }
+                        Button("100%（原始大小）") { setZoom(1) }
                     } label: {
-                        Text("\(Int(zoom * 100))%").font(.system(size: 11)).monospacedDigit().frame(width: 46)
+                        Text(zoomMode == .actualPixels ? "1:1" : "\(Int((zoom * 100).rounded()))%").font(.system(size: 11)).monospacedDigit().frame(width: 46)
                     }.menuStyle(.borderlessButton).fixedSize().help("缩放比例")
                     zoomButton("plus.magnifyingglass", title: "放大") { setZoom(zoom * 1.25) }
                     Divider().frame(height: 14)
@@ -267,24 +268,41 @@ struct ImageEditorView: View {
     }
 }
 
-enum ImageEditorZoomMode { case fitWidth, fitImage, custom }
+enum ImageEditorZoomMode { case fitWidth, fitImage, actualPixels, custom }
+
+/// A zoom of one preserves points. Actual pixels instead preserves the source raster.
+enum ImagePixelScale {
+    static func zoom(source: CGFloat, display: CGFloat) -> CGFloat {
+        guard source.isFinite, source > 0, display.isFinite, display > 0 else { return 1 }
+        return source / display
+    }
+
+    static func align(_ point: CGPoint, display: CGFloat) -> CGPoint {
+        guard display.isFinite, display > 0 else { return point }
+        return CGPoint(x: (point.x * display).rounded() / display,
+                       y: (point.y * display).rounded() / display)
+    }
+}
 
 struct ImageEditorViewportLayout: Equatable {
     let zoom: CGFloat
     let documentSize: CGSize
     let imageOrigin: CGPoint
 
-    init(imageSize: CGSize, viewport: CGSize, mode: ImageEditorZoomMode, zoom: CGFloat) {
+    init(imageSize: CGSize, viewport: CGSize, mode: ImageEditorZoomMode, zoom: CGFloat,
+         sourceScale: CGFloat = 1, displayScale: CGFloat = 1) {
         let width = max(1, viewport.width - 40), height = max(1, viewport.height - 40)
         let fitWidth = width / max(imageSize.width, 1)
         switch mode {
         case .fitWidth: self.zoom = min(1, fitWidth)
         case .fitImage: self.zoom = min(1, fitWidth, height / max(imageSize.height, 1))
+        case .actualPixels: self.zoom = ImagePixelScale.zoom(source: sourceScale, display: displayScale)
         case .custom: self.zoom = min(4, max(0.05, zoom))
         }
         let scaled = CGSize(width: imageSize.width * self.zoom, height: imageSize.height * self.zoom)
         documentSize = CGSize(width: max(viewport.width, scaled.width + 40), height: max(viewport.height, scaled.height + 40))
-        imageOrigin = CGPoint(x: (documentSize.width - scaled.width) / 2, y: (documentSize.height - scaled.height) / 2)
+        let origin = CGPoint(x: (documentSize.width - scaled.width) / 2, y: (documentSize.height - scaled.height) / 2)
+        imageOrigin = mode == .actualPixels ? ImagePixelScale.align(origin, display: displayScale) : origin
     }
 }
 
@@ -296,6 +314,12 @@ struct ImageEditorScrollView: NSViewRepresentable {
     let fitRequest: Int
     let viewportSize: CGSize
     @State private var measuredViewport: CGSize = .zero
+    @Environment(\.displayScale) private var displayScale
+
+    private func viewportLayout(_ size: CGSize) -> ImageEditorViewportLayout {
+        ImageEditorViewportLayout(imageSize: imageSize, viewport: size, mode: zoomMode, zoom: zoom,
+                                  sourceScale: model.previewScale, displayScale: displayScale)
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -306,7 +330,7 @@ struct ImageEditorScrollView: NSViewRepresentable {
         scroll.autohidesScrollers = true
         scroll.scrollerStyle = .overlay
         scroll.backgroundColor = .underPageBackgroundColor
-        let layout = ImageEditorViewportLayout(imageSize: imageSize, viewport: viewportSize, mode: zoomMode, zoom: zoom)
+        let layout = viewportLayout(viewportSize)
         let host = DrawingHostingView(rootView: document(layout))
         host.sizingOptions = []
         host.isFlipped = true
@@ -328,7 +352,7 @@ struct ImageEditorScrollView: NSViewRepresentable {
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
-        scroll.hasHorizontalScroller = zoomMode == .custom
+        scroll.hasHorizontalScroller = zoomMode == .custom || zoomMode == .actualPixels
         scroll.hasVerticalScroller = zoomMode != .fitImage
         (scroll as? ImageEditorNativeScrollView)?.onViewportChange = { size in
             guard size.width > 1, size.height > 1, size != measuredViewport else { return }
@@ -342,7 +366,7 @@ struct ImageEditorScrollView: NSViewRepresentable {
         guard let host = scroll.documentView as? NSHostingView<AnyView> else { return }
         guard viewportSize.width > 1, viewportSize.height > 1 else { return }
         let viewport = measuredViewport.width > 1 ? measuredViewport : viewportSize
-        let layout = ImageEditorViewportLayout(imageSize: imageSize, viewport: viewport, mode: zoomMode, zoom: zoom)
+        let layout = viewportLayout(viewport)
         let needsFit = context.coordinator.fitRequest != fitRequest
         let previous = context.coordinator.layout ?? layout
         let origin = scroll.contentView.bounds.origin
@@ -352,9 +376,12 @@ struct ImageEditorScrollView: NSViewRepresentable {
             host.rootView = document(layout)
             host.frame = CGRect(origin: .zero, size: layout.documentSize)
             scroll.layoutSubtreeIfNeeded()
-            let next = needsFit ? CGPoint.zero : CGPoint(x: max(0, center.x * layout.zoom + layout.imageOrigin.x - scroll.contentSize.width / 2),
-                                                         y: max(0, center.y * layout.zoom + layout.imageOrigin.y - scroll.contentSize.height / 2))
-            scroll.contentView.scroll(to: next)
+            let resetOrigin = needsFit && zoomMode != .actualPixels
+            let next = resetOrigin ? CGPoint.zero : CGPoint(
+                x: max(0, center.x * layout.zoom + layout.imageOrigin.x - scroll.contentSize.width / 2),
+                y: max(0, center.y * layout.zoom + layout.imageOrigin.y - scroll.contentSize.height / 2))
+            let target = zoomMode == .actualPixels ? ImagePixelScale.align(next, display: displayScale) : next
+            scroll.contentView.scroll(to: target)
             scroll.reflectScrolledClipView(scroll.contentView)
             context.coordinator.layout = layout
         }

@@ -11,6 +11,7 @@ import Darwin
         }
         for space in [CGColorSpace(name: CGColorSpace.sRGB)!, CGColorSpace(name: CGColorSpace.displayP3)!] {
             try checkFrame(space: space)
+            checkLargeSnapshot(space: space)
         }
         precondition(LongCaptureImageSampling.pixelRect(width: 100, height: 100, screenRect: .zero, screenFrame: .zero) == nil)
         let screen = CGRect(x: -600, y: 120, width: 500, height: 400)
@@ -22,6 +23,35 @@ import Darwin
         precondition(CVPixelBufferCreate(nil, 16, 16, kCVPixelFormatType_OneComponent8, nil, &unsupported) == kCVReturnSuccess)
         precondition(CaptureFrameImage.copy(from: unsupported!) == nil)
         print("PASS: detached BGRA frames preserve sRGB/P3 pixels, alpha, row padding, cropped dimensions and multi-display coordinates")
+    }
+
+    static func checkLargeSnapshot(space: CGColorSpace) {
+        // More than 4 MiB, padded source rows and a non-page-aligned output.
+        let width = 1153, height = 977, stride = 4672
+        let bytes = PixelStorage(width: width, height: height, stride: stride)
+        let rect = CGRect(x: 7, y: 9, width: 1121, height: 949)
+        let frozen: CGImage = autoreleasepool {
+            var buffer: CVPixelBuffer?
+            let retained = Unmanaged.passRetained(bytes).toOpaque()
+            precondition(CVPixelBufferCreateWithBytes(nil, width, height, kCVPixelFormatType_32BGRA,
+                                                      bytes.address, stride,
+                                                      { info, _ in Unmanaged<PixelStorage>.fromOpaque(info!).release() },
+                                                      retained, nil, &buffer) == kCVReturnSuccess)
+            CVBufferSetAttachment(buffer!, kCVImageBufferCGColorSpaceKey, space, .shouldPropagate)
+            let image = CaptureFrameImage.copy(from: buffer!, snapshot: true)!
+            let stream = CaptureFrameImage.copy(from: buffer!)!
+            precondition(image.dataProvider!.data! as Data == stream.dataProvider!.data! as Data)
+            precondition(image.colorSpace?.name == space.name && image.bytesPerRow == width * 4)
+            return image.cropping(to: rect)!
+        }
+        let expected = bytes.packed(rect: rect)
+        memset(bytes.address, 0, bytes.count)
+        let context = CGContext(data: nil, width: frozen.width, height: frozen.height, bitsPerComponent: 8,
+                                bytesPerRow: frozen.width * 4, space: space, bitmapInfo: frozen.bitmapInfo.rawValue)!
+        context.setBlendMode(.copy)
+        context.draw(frozen, in: CGRect(origin: .zero, size: rect.size))
+        precondition(Data(bytes: context.data!, count: expected.count) == expected)
+        print("PASS: large snapshot crop outlives the input buffer and parent image")
     }
 
     static func checkFrame(space: CGColorSpace) throws {

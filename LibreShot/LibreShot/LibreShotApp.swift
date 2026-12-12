@@ -584,7 +584,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                   roundedCorners: Bool) -> PreparedAreaImage? {
         autoreleasepool {
             let globalRect = globalAreaRect(rect, displayID: displayID)
-            guard let cropped = CaptureService.shared.crop(image: image, to: globalRect, displayID: displayID) else { return nil }
+            guard let cropped = CaptureService.shared.crop(image: image, to: globalRect, displayID: displayID,
+                                                           forPin: action == .pin) else { return nil }
             return prepareCroppedAreaImage(cropped, rect: rect, globalRect: globalRect, annotations: annotations,
                                            displayID: displayID, action: action, roundedCorners: roundedCorners)
         }
@@ -656,7 +657,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 showAlert(title: "已复制，但自动保存失败", message: "截图仍在剪贴板中，可粘贴使用。\n\(error.localizedDescription)")
             }
         case .pin:
-            let pinnedWindow = PinnedImageWindowController(image: exportService.styledImage(outputImage),
+            let pinnedWindow = PinnedImageWindowController(image: exportService.imageForPin(outputImage),
                                                           sourceRect: sourceRect, document: pinDocument, screen: preferredScreen)
             pinnedWindow.onClose = { [weak self, weak pinnedWindow] in
                 self?.pinnedWindows.removeAll { $0 === pinnedWindow }

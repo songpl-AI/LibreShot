@@ -294,7 +294,13 @@ class OverlayViewModel: ObservableObject {
     }
 
     func performEditorShortcut(_ event: NSEvent, textResponder: Bool = false) -> Bool {
-        guard state == .editing, !selectionRect.isEmpty, event.type == .keyDown else { return false }
+        guard !selectionRect.isEmpty, event.type == .keyDown else { return false }
+        if (123...126).contains(event.keyCode), ShortcutUtils.carbonModifiers(from: event.modifierFlags) == 0,
+           !textResponder, !isToolPropertyInputActive,
+           !settings.editorShortcuts.values.contains(where: { $0.matches(event) }) {
+            return nudgeSelection(keyCode: event.keyCode)
+        }
+        guard state == .editing else { return false }
         if toolPropertyInputID != nil {
             if event.keyCode == 53 {
                 toolPropertyInputCancellation = UUID()
@@ -1749,12 +1755,36 @@ class OverlayViewModel: ObservableObject {
         let deltaY = point.y - selectionDragStartPoint.y
         selectionMoveHasDragged = selectionMoveHasDragged || hypot(deltaX, deltaY) >= annotationClickTolerance
         guard selectionMoveHasDragged else { return }
+        moveSelection(to: CGPoint(x: selectionDragStartRect.minX + deltaX,
+                                  y: selectionDragStartRect.minY + deltaY), within: bounds)
+    }
+
+    private func nudgeSelection(keyCode: UInt16) -> Bool {
+        guard canResizeSelection, allowsCaptureCompletion, !isEditingText, !isResizingText,
+              !isMovingSelection, !isTransformingShape, !hasDrawingGesture, activeSelectionHandle == nil,
+              translationSource == nil, let image = previewImage, previewScale.isFinite, previewScale > 0 else { return false }
+        let step = 1 / previewScale
+        var target = selectionRect.origin
+        switch keyCode {
+        case 123: target.x -= step
+        case 124: target.x += step
+        case 125: target.y += step
+        case 126: target.y -= step
+        default: return false
+        }
+        moveSelection(to: target, within: CGRect(x: 0, y: 0, width: CGFloat(image.width) / previewScale,
+                                                height: CGFloat(image.height) / previewScale))
+        return true
+    }
+
+    private func moveSelection(to origin: CGPoint, within bounds: CGRect) {
         cancelConfirmationClick()
-        let maxX = max(bounds.maxX - selectionDragStartRect.width, bounds.minX)
-        let maxY = max(bounds.maxY - selectionDragStartRect.height, bounds.minY)
-        let newX = min(max(selectionDragStartRect.minX + deltaX, bounds.minX), maxX)
-        let newY = min(max(selectionDragStartRect.minY + deltaY, bounds.minY), maxY)
-        let newRect = CGRect(x: newX, y: newY, width: selectionDragStartRect.width, height: selectionDragStartRect.height)
+        let maxX = max(bounds.maxX - selectionRect.width, bounds.minX)
+        let maxY = max(bounds.maxY - selectionRect.height, bounds.minY)
+        let newRect = CGRect(x: min(max(origin.x, bounds.minX), maxX),
+                             y: min(max(origin.y, bounds.minY), maxY),
+                             width: selectionRect.width, height: selectionRect.height)
+        guard newRect != selectionRect else { return }
         let offset = CGSize(width: newRect.minX - selectionRect.minX, height: newRect.minY - selectionRect.minY)
         selectionRect = newRect
         moveAllAnnotations(offset: offset)

@@ -1,5 +1,6 @@
 import AppKit
 import OSLog
+import CryptoKit
 
 /// Owns the accepted-frame baseline and completion validation on the capture queue.
 /// An unmatched final frame must not turn into a successful one-screen "long" image.
@@ -20,6 +21,9 @@ final class LongCaptureFrameAccumulator {
         if case .unresolved = connection { return true }
         return false
     }
+    // Returning to a known position proves connectivity here, but says nothing
+    // about the extent reached during an unmatched jump. Never retain gap frames.
+    var requiresRangeConfirmation: Bool { stitcher.hasUnverifiedViews && !hasUnmatchedFrame }
     private var frameSequence = 0
     private var previousTimestamp: CFTimeInterval?
     /// Per-frame matcher traces are opt-in because formatting/logging on the
@@ -111,7 +115,7 @@ final class LongCaptureFrameAccumulator {
         return "选区内的内容滚动距离不同。已保留接好的部分，请滚回上次位置完成，或重新框选其中一栏。"
     }
 
-    func renderFinalImage() throws -> NSImage {
+    func renderFinalImage(allowUnverifiedRange: Bool = false) throws -> NSImage {
         let renderStart = diagnosticTrace.startTime()
         var outcome = "no-stable-frame"
         diagnosticTrace.event("event=render-validation-start accepted=\(stitcher.acceptedFrameCount) height=\(stitcher.totalPixelHeight) unmatched=\(hasUnmatchedFrame)")
@@ -122,6 +126,10 @@ final class LongCaptureFrameAccumulator {
             outcome = "incomplete-capture"
             logger.error("Long capture final incomplete accepted=\(self.stitcher.acceptedFrameCount), height=\(self.stitcher.totalPixelHeight), lastMatch={\(self.stitcher.lastAppendDiagnostics.summary, privacy: .public)}")
             throw stitcher.lastFailure ?? LongCaptureError.incompleteCapture
+        }
+        guard !requiresRangeConfirmation || allowUnverifiedRange else {
+            outcome = "unverified-range"
+            throw LongCaptureError.incompleteCapture
         }
         let image = try stitcher.renderValidatedImage()
         outcome = "success"
@@ -193,6 +201,39 @@ final class LongCaptureStitcher {
     private(set) var acceptedFrameCount = 0
     private(set) var lastAppendDiagnostics = LongCaptureAppendDiagnostics()
     private(set) var lastFailure: LongCaptureError?
+    // A digest is only used to retire a warning after a genuine, independently
+    // verified extension. It never approves a seam or replaces pixel checks.
+    private var unverifiedViews = Set<SHA256.Digest>()
+    private var needsExplicitConfirmation = false
+    var hasUnverifiedViews: Bool { needsExplicitConfirmation || !unverifiedViews.isEmpty }
+
+    private func rememberUnverifiedView(_ image: CGImage) {
+        guard !needsExplicitConfirmation else { return }
+        guard let digest = Self.viewDigest(image) else {
+            needsExplicitConfirmation = true
+            return
+        }
+        unverifiedViews.insert(digest)
+        if unverifiedViews.count > 16 {
+            unverifiedViews.removeAll()
+            needsExplicitConfirmation = true
+        }
+    }
+
+    private static func viewDigest(_ image: CGImage) -> SHA256.Digest? {
+        guard image.bitsPerPixel == 32, image.width <= Int.max / 4,
+              image.bytesPerRow >= image.width * 4,
+              let data = image.dataProvider?.data, let start = CFDataGetBytePtr(data),
+              image.height <= CFDataGetLength(data) / image.bytesPerRow else { return nil }
+        defer { withExtendedLifetime(data) {} }
+        var hash = SHA256()
+        for row in 0..<image.height {
+            hash.update(bufferPointer: UnsafeRawBufferPointer(start: start + row * image.bytesPerRow,
+                                                              count: image.width * 4))
+        }
+        return hash.finalize()
+    }
+
     private let diagnosticTrace: LongCaptureTrace
 
     init(trace: LongCaptureTrace = LongCaptureTrace(), limits: LongCaptureLimits = LongCaptureLimits()) {
@@ -217,7 +258,12 @@ final class LongCaptureStitcher {
     }
 
     func append(frame: LongCaptureFrame) -> LongCaptureAppendResult {
-        append(image: frame.image)
+        let result = append(image: frame.image)
+        if result.accepted, result.appendedPixelHeight > 0, !unverifiedViews.isEmpty,
+           let digest = Self.viewDigest(frame.image) {
+            unverifiedViews.remove(digest)
+        }
+        return result
     }
 
     func append(image: CGImage) -> LongCaptureAppendResult {
@@ -349,6 +395,14 @@ final class LongCaptureStitcher {
             return result(accepted: true, appendedPixelHeight: 0, outcome: "reverse-revisit", isRevisit: true)
         }
         guard let match = forward else {
+            // Only a widespread change with no plausible displacement should
+            // prompt after recovery. A local repaint stays retryable as usual.
+            if !needsExplicitConfirmation, forwardDiagnostics.height > 0,
+               forwardDiagnostics.changingRows * 3 >= forwardDiagnostics.height,
+               forwardDiagnostics.changingColumns * 3 >= forwardDiagnostics.width,
+               !evidence.resemblesSubpixelBounce {
+                rememberUnverifiedView(image)
+            }
             return result(accepted: false, appendedPixelHeight: 0, outcome: "forward-unmatched")
         }
         let appendHeight = image.height - match.overlapHeight

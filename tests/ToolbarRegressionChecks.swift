@@ -364,6 +364,15 @@ struct ToolbarRegressionChecks {
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let settings = SettingsService(defaults: defaults)
+        precondition(!settings.useRoundedCorners && !OverlayViewModel(settings: settings).useRoundedCorners)
+        precondition(!settings.autoSaveEnabled)
+        for choice in [true, false] {
+            settings.useRoundedCorners = choice
+            let restored = SettingsService(defaults: defaults)
+            precondition(restored.useRoundedCorners == choice)
+            precondition(OverlayViewModel(settings: restored).useRoundedCorners == choice)
+        }
+        print("PASS: fresh installs use square corners and both saved styles survive reload")
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }

@@ -22,7 +22,6 @@ final class LongCaptureStreamService: LongCaptureFrameSource, @unchecked Sendabl
     private var finalFilter: SCContentFilter?
     private var finalConfiguration: SCStreamConfiguration?
     private var onFrame: ((LongCaptureFrame) -> Void)?
-    private var minimumFrameInterval: CFTimeInterval = 0.10
     private(set) var isRunning = false
     private let paused = OSAllocatedUnfairLock(initialState: false)
     private var isPaused: Bool { paused.withLock { $0 } }
@@ -100,7 +99,7 @@ final class LongCaptureStreamService: LongCaptureFrameSource, @unchecked Sendabl
         // at Apple's documented minimum rather than inheriting a diagnostic
         // override used by one-shot capture experiments.
         configuration.queueDepth = 3
-        configuration.minimumFrameInterval = CMTime(seconds: minimumFrameInterval, preferredTimescale: 600)
+        configuration.minimumFrameInterval = CMTime(seconds: geometry.minimumFrameInterval, preferredTimescale: 600)
         try Task.checkCancellation()
         
         let output = CaptureStreamOutput { [weak self] sampleBuffer in
@@ -282,7 +281,7 @@ final class LongCaptureStreamService: LongCaptureFrameSource, @unchecked Sendabl
         if traceEnabled {
             // This is an interval estimate, not a measured dropped-frame count:
             // ScreenCaptureKit may skip identical or idle display updates.
-            let inferredIntervalGap = timestampDelta.map { max(0, Int(($0 / minimumFrameInterval).rounded()) - 1) } ?? 0
+            let inferredIntervalGap = timestampDelta.map { max(0, Int(($0 / geometry.minimumFrameInterval).rounded()) - 1) } ?? 0
             let elapsed = (CFAbsoluteTimeGetCurrent() - processingStart) * 1000
             logger.notice("Long capture source=stream frame=\(streamSequence) ts=\(String(format: "%.3f", timestamp), privacy: .public) delta=\(timestampDelta.map { String(format: "%.3f", $0) } ?? "-", privacy: .public) inferredIntervalGap=\(inferredIntervalGap) callbackElapsedMs=\(String(format: "%.2f", elapsed), privacy: .public) trace=\(self.diagnosticTrace.id, privacy: .public) sourceSize=\(CVPixelBufferGetWidth(imageBuffer))x\(CVPixelBufferGetHeight(imageBuffer)) cropRect=\(LongCaptureTrace.rect(pixelRect), privacy: .public) croppedSize=\(croppedImage.width)x\(croppedImage.height)")
         }

@@ -24,6 +24,41 @@ import ImageIO
         let service = AlreadyStyledExportService(settings: settings, pasteboard: board)
         for space in [CGColorSpace(name: CGColorSpace.sRGB)!, CGColorSpace(name: CGColorSpace.displayP3)!] {
             let source = colorImage(space: space)
+            let screen = NSScreen.main!.frame
+            let region = screen.insetBy(dx: screen.width / 8, dy: screen.height / 8)
+            let legacyCrop = service.crop(image: source, to: region)!
+            let pinCrop = service.crop(image: source, to: region, forPin: true)!
+            // The fixture represents a 2x display. crop() infers points from the
+            // host screen, which would otherwise stretch 48 pixels across 1000+ points.
+            let logicalSize = NSSize(width: 24, height: 15)
+            legacyCrop.size = logicalSize
+            pinCrop.size = logicalSize
+            for rounded in [false, true] {
+                let renderer = CaptureService(settings: settings, pasteboard: board, exportRoundedCorners: rounded)
+                let original = renderer.styledImage(legacyCrop)
+                let pin = renderer.imageForPin(pinCrop)
+                let pixels = pin.cgImage(forProposedRect: nil, context: nil, hints: nil)!
+                let old = original.cgImage(forProposedRect: nil, context: nil, hints: nil)!
+                check(pixels.alphaInfo == .premultipliedFirst && pixels.bitmapInfo.contains(.byteOrder32Little),
+                      "pin uses display-native BGRA, rounded=\(rounded)")
+                check(pin.size == original.size && pixels.colorSpace?.name == old.colorSpace?.name &&
+                      rgbaPixels(pixels) == rgbaPixels(old), "pin preserves color, size and alpha, rounded=\(rounded)")
+                if !rounded { check(pin === pinCrop, "square pin uses its editable base directly") }
+                let controller = PinnedImageWindowController(image: pin, exportService: service)
+                let referencePNG = renderer.pngData(from: legacyCrop)!
+                let reference = rgbaPixels(NSBitmapImageRep(data: referencePNG)!.cgImage!)
+                controller.handleCopy()
+                for type in [NSPasteboard.PasteboardType.png, .tiff] {
+                    let rep = board.data(forType: type).flatMap(NSBitmapImageRep.init(data:))
+                    check(rep?.size == logicalSize && rep?.pixelsWide == 48 && rep?.pixelsHigh == 30,
+                          "pin clipboard preserves 2x dimensions")
+                    check(rep?.cgImage.map(rgbaPixels) == reference,
+                          "pin clipboard \(type.rawValue) matches existing export, rounded=\(rounded)")
+                }
+                let saved = controller.pngDataForSave().flatMap(NSBitmapImageRep.init(data:))
+                check(saved?.cgImage.map(rgbaPixels) == reference, "pin save preserves pixels, rounded=\(rounded)")
+                controller.close()
+            }
             let expected = rgbaPixels(source.cgImage(forProposedRect: nil, context: nil, hints: nil)!)
             let controller = PinnedImageWindowController(image: source, exportService: service)
             controller.handleCopy()
@@ -96,6 +131,49 @@ import ImageIO
             check(didClose, "long-preview \(saveAs ? "save-as" : "save") closes before dispatching its action")
             try await Task.sleep(for: .milliseconds(50))
             check(savedAfterClose, "long-preview \(saveAs ? "save-as" : "save") retains the selected action through teardown")
+        }
+        // Asking the host for its contextual menu used to retain the rendered
+        // SwiftUI subtree even when the window and its controller went away.
+        for mode in [PinnedImageWindowController.DisplayMode.pinned, .longCapturePreview] {
+            weak var retainedImage: NSImage?
+            weak var retainedPresentation: PinnedImagePresentation?
+            var menu: NSMenu?
+            autoreleasepool {
+                let image = colorImage(space: CGColorSpace(name: CGColorSpace.sRGB)!)
+                let pin = PinnedImageWindowController(image: image, displayMode: mode)
+                retainedImage = image
+                retainedPresentation = pin.presentation
+                let window = pin.window!
+                pin.showWindow(nil)
+                window.displayIfNeeded()
+                let event = NSEvent.mouseEvent(with: .rightMouseDown,
+                    location: NSPoint(x: window.frame.width / 2, y: window.frame.height / 2),
+                    modifierFlags: [], timestamp: 1, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+                menu = window.contentView?.menu(for: event)
+                menu?.update()
+                check(menu?.item(withTitle: "关闭") != nil && menu?.item(withTitle: "复制") != nil,
+                      "context menu provides close and copy")
+                check((menu?.item(withTitle: "编辑标注") != nil) == (mode == .pinned), "editing is pin-only")
+                let pixels = menu?.item(withTitle: "实际像素 1:1")
+                check((pixels != nil) == (mode == .pinned), "actual pixels is available only on normal pins")
+                if let item = pixels, let action = item.action {
+                    check(NSApp.sendAction(action, to: item.target, from: item), "actual pixels dispatches through native menu")
+                    let scale = window.backingScaleFactor
+                    check(window.frame.width * scale == 64 && window.frame.height * scale == 40,
+                          "actual pixels maps a 64 × 40 pin to the current display")
+                }
+                if let item = menu?.item(withTitle: "透明度: 50%"), let action = item.action {
+                    check(item.isEnabled && NSApp.sendAction(action, to: item.target, from: item),
+                          "the opacity item dispatches through its native target")
+                }
+                check(pin.presentation.opacity == 0.5, "context menu updates opacity")
+                pin.close()
+            }
+            try await Task.sleep(for: .milliseconds(300))
+            withExtendedLifetime(menu) {
+                check(retainedImage == nil && retainedPresentation == nil, "menu outliving the window releases pixels and presentation")
+            }
         }
         if failures > 0 { exit(1) }
     }

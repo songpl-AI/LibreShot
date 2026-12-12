@@ -63,6 +63,60 @@ import Carbon
         print("PASS: ordinary pin moves on first drag and tracks the screen pointer")
 
         let backingScale = NSScreen.main!.backingScaleFactor
+        do {
+            let oneX = NSImage(cgImage: fixture.makeImage()!, size: CGSize(width: 200, height: 160))
+            let pin = PinnedImageWindowController(image: oneX, sourceRect: CGRect(origin: original.origin, size: oneX.size))
+            let panel = pin.window!
+            let saved = pin.pngDataForSave()!
+            pin.adaptToDisplay(scale: 1, visibleFrame: liveScreen)
+            pin.movePinFromPointer(translation: .zero, ended: false, pointer: pointer)
+            pin.adaptToDisplay(scale: 2, visibleFrame: liveScreen)
+            precondition(panel.frame.size == oneX.size, "the pin must stay under the pointer while dragging")
+            pin.movePinFromPointer(translation: .zero, ended: true, pointer: pointer)
+            for _ in 0..<3 {
+                pin.adaptToDisplay(scale: 2, visibleFrame: liveScreen)
+                precondition(panel.frame.size == original.size)
+                pin.adaptToDisplay(scale: 1, visibleFrame: liveScreen)
+                precondition(panel.frame.size == oneX.size)
+            }
+            let small = CGRect(origin: original.origin, size: CGSize(width: 80, height: 64))
+            pin.adaptToDisplay(scale: 2, visibleFrame: small)
+            precondition(small.contains(panel.frame))
+            pin.zoom(by: 1.5, at: .zero)
+            let manual = panel.frame
+            pin.adaptToDisplay(scale: 1, visibleFrame: liveScreen)
+            precondition(panel.frame == manual)
+            pin.showActualPixels()
+            precondition(panel.frame.width * backingScale == 200 && panel.frame.height * backingScale == 160)
+            pin.adaptToDisplay(scale: 2, visibleFrame: small)
+            precondition(panel.frame.size == original.size, "explicit 1:1 stays uncapped")
+            pin.windowWillStartLiveResize(Notification(name: NSWindow.willStartLiveResizeNotification, object: panel))
+            pin.adaptToDisplay(scale: 1, visibleFrame: liveScreen)
+            precondition(panel.frame.size == original.size)
+            pin.restoreOriginalSize()
+            precondition(panel.frame.size == oneX.size)
+            precondition(pin.pngDataForSave() == saved, "display scaling must never resample the saved image")
+            pin.close()
+            print("PASS: 1x↔2x round trips, deferred sizing, fit cap, wheel and edge overrides, 1:1, logical restore and unchanged PNG")
+        }
+
+        do {
+            let pixels = fixture.makeImage()!.cropping(to: CGRect(x: 0, y: 0, width: 199, height: 151))!
+            let odd = NSImage(cgImage: pixels, size: CGSize(width: 199, height: 151))
+            let pin = PinnedImageWindowController(image: odd, sourceRect: CGRect(origin: original.origin, size: odd.size))
+            pin.adaptToDisplay(scale: 1, visibleFrame: liveScreen)
+            pin.adaptToDisplay(scale: 2, visibleFrame: liveScreen)
+            precondition(pin.presentation.pixelContentSize == CGSize(width: 99.5, height: 75.5))
+            precondition(pin.window!.frame.size == CGSize(width: 100, height: 76))
+            pin.adaptToDisplay(scale: 1, visibleFrame: liveScreen)
+            precondition(pin.window!.frame == CGRect(origin: original.origin, size: odd.size))
+            pin.adaptToDisplay(scale: 2, visibleFrame: liveScreen)
+            pin.restoreOriginalSize()
+            precondition(pin.presentation.pixelContentSize == nil && pin.window!.frame.size == odd.size)
+            pin.close()
+            print("PASS: odd pixel counts retain half-point precision inside an integral window")
+        }
+
         // Raster pixel density must not change the logical initial frame.
         let raster = CGContext(data: nil, width: 200, height: 160, bitsPerComponent: 8, bytesPerRow: 0,
                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!

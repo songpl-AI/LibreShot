@@ -150,6 +150,44 @@ final class LongCaptureMotionEvidence {
         self.current = current
     }
 
+    /// Only for two snapshots taken *before* releasing the selection overlay.
+    /// The second uses the live stream's region geometry. Do not apply this
+    /// tolerance to stream frames: small real movements can look identical.
+    func initialSelectionBeforeScrolling() -> CGImage {
+        guard let (a, b) = pixels(previous, current) else { return previous }
+        defer { withExtendedLifetime((a, b)) {} }
+        for y in 0..<previous.height {
+            let first = a.row(y), second = b.row(y)
+            if memcmp(first, second, previous.width * 4) == 0 { continue }
+            for index in 0..<(previous.width * 4) where first[index] != second[index] {
+                if index % 4 == a.alpha || abs(Int(first[index]) - Int(second[index])) > 2 {
+                    return previous
+                }
+            }
+        }
+        return current
+    }
+
+    /// A fractionally displaced bounce can change every row. Exclude it
+    /// from the later range prompt only when each interior sample lies
+    /// between the corresponding source sample and the same adjacent row.
+    /// This never approves a frame for stitching or completion.
+    var resemblesSubpixelBounce: Bool {
+        guard previous.height >= 3, let (a, b) = pixels(previous, current) else { return false }
+        defer { withExtendedLifetime((a, b)) {} }
+        var up = true, down = true
+        for y in 1..<(previous.height - 1) {
+            let center = a.row(y), above = a.row(y - 1), below = a.row(y + 1), observed = b.row(y)
+            for i in 0..<(previous.width * 4) where observed[i] != center[i] {
+                let value = observed[i]
+                up = up && (min(center[i], above[i])...max(center[i], above[i])).contains(value)
+                down = down && (min(center[i], below[i])...max(center[i], below[i])).contains(value)
+                if !up && !down { return false }
+            }
+        }
+        return true
+    }
+
     var hasConflictingScroll: Bool {
         contradictedMatch || Set(bands.filter { $0.detailed && $0.shift != 0 }.map(\.shift)).count > 1
     }

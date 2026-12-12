@@ -284,7 +284,7 @@ class SettingsService: ObservableObject {
         self.longScreenshotShortcutModifiers = defaults.object(forKey: "longScreenshotShortcutModifiers") as? Int ?? 768
         
         self.launchAtLogin = defaults.bool(forKey: "launchAtLogin")
-        self.useRoundedCorners = defaults.object(forKey: "useRoundedCorners") as? Bool ?? true // Default to true (Rounded)
+        self.useRoundedCorners = defaults.bool(forKey: "useRoundedCorners")
         self.editLongCaptureAfterFinish = defaults.object(forKey: "editLongCaptureAfterFinish") as? Bool ?? true
         self.playSound = defaults.object(forKey: "playSound") as? Bool ?? true // Default to true
         // Legacy installs may have used the old default without storing the toggle.

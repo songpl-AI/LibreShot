@@ -67,6 +67,12 @@ struct LongCaptureStreamGeometryChecks {
             results.append(["name": name, "passed": passed])
             print("\(passed ? "PASS" : "FAIL"): \(name)")
         }
+        for (width, height, hz) in [(1280, 800, 20), (1281, 800, 15), (2000, 1120, 15), (3840, 2160, 10)] {
+            let screen = CGRect(x: 0, y: 0, width: width, height: height)
+            let geometry = LongCaptureStreamGeometry(region: region(frame: screen, selection: screen),
+                                                       displayPixelWidth: width, displayPixelHeight: height)
+            check(geometry?.minimumFrameInterval == 1.0 / Double(hz), "native \(width)x\(height) requests \(hz) Hz")
+        }
         let frame = CGRect(x: 0, y: 0, width: 1280, height: 720)
         let selection = CGRect(x: 100, y: 120, width: 300, height: 200)
         let cases = [
