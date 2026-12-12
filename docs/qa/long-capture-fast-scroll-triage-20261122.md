@@ -6,7 +6,7 @@
 
 - LibreShot 1.3.34 build 90 使用公开生成的 AppKit 滚动窗口，在单块 3024 × 1964 Retina 屏幕分别做了一轮自然试跑和一轮诊断试跑，两轮均在长截图收尾失败。
 - 诊断轮的冻结预览选区为 2048 × 1340。第一步滚动 280 点，匹配器提议位移 560 像素、重叠 780 像素，置信度为 0.9914。原像素接缝校验多次拒绝该候选（`original-pixel-seam-rejected`）。最终仅初始帧被接受，收尾返回 `incomplete-capture`。
-- 这次试跑留下滚动驱动、日志和内存采样。失败边界缺少原始帧，具体像素差异与用户快滚是否触发同一条路径都待取证。两轮均未进入编辑器，长截图端到端保存、复制和关窗内存基线待测。[试跑记录](../../../LibreShot-memory-evidence/build-90/qa/long-copy/pilot-notes.md) · [诊断日志](../../../LibreShot-memory-evidence/build-90/qa/long-copy/diagnostic/trace.log)
+- 这次试跑留下滚动驱动、日志和内存采样。失败边界缺少原始帧，具体像素差异与用户快滚是否触发同一条路径都待取证。两轮均未进入编辑器，长截图端到端保存、复制和关窗内存基线待测。本机档案见仓库同级的 `LibreShot-memory-evidence/build-90/qa/long-copy/`，其中有 `pilot-notes.md` 和 `diagnostic/trace.log`。
 - 现有源码回归通过，接缝 31/31、匹配边界 25/25、最终帧稳定判定 66/66。这些测试覆盖有固定侧栏的拼接、真实缺口拒绝和最终帧等待等已知情形。此前公开窗口既有成功拼接，也记录过指针光圈导致的接缝拒绝。[既往公开素材与像素对照](long-capture-controlled-repro-20261014.md)
 
 ## 专项复现和验收
