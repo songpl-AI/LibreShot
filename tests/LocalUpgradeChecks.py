@@ -39,12 +39,41 @@ class UpgradeChecks(unittest.TestCase):
     def fake_run(self, *args, **kwargs):
         argv = [str(a) for a in args]
         if argv[:2] == ['hdiutil', 'attach']:
+            self.assertIn('-readonly', argv)
             mounted = Path(argv[argv.index('-mountpoint') + 1]) / 'LibreShot.app'
             shutil.copytree(self.package / 'LibreShot.app', mounted)
             if self.fail_mounted: (mounted / 'Contents/payload').write_text('corrupt')
         elif argv[0] == 'ditto': shutil.copytree(argv[1], argv[2])
         elif argv[0] == 'bash' and argv[-1] == str(self.dest) and self.fail_final:
             raise RuntimeError('forced final signature failure')
+
+    def test_verify_can_run_with_open_app_without_changing_files(self):
+        before = u.tree(self.root)
+        with patch.object(u, 'running', return_value=['LibreShot']):
+            u.verify(self.package)
+        self.assertEqual(before, u.tree(self.root))
+        self.assertEqual(u.run.call_args.args[:2], ('hdiutil', 'detach'))
+
+    def test_verify_rejects_stale_build_record_before_mount(self):
+        u.record(self.package, 'SOURCE.json', {'version': '1.3.6', 'build': 'old'})
+        with self.assertRaisesRegex(RuntimeError, 'SOURCE.json'):
+            u.verify(self.package)
+        u.run.assert_not_called()
+
+    def test_verify_detaches_on_image_mismatch(self):
+        self.fail_mounted = True
+        with self.assertRaisesRegex(RuntimeError, 'Mounted'):
+            u.verify(self.package)
+        self.assertEqual(u.run.call_args.args[:2], ('hdiutil', 'detach'))
+
+    def test_verify_installed_checks_contents_even_with_matching_version(self):
+        u.install(self.package, False)
+        u.verify(self.package, installed=True)
+        (self.dest / 'Contents/payload').write_text('different')
+        before = u.tree(self.root)
+        with self.assertRaisesRegex(RuntimeError, 'Installed app differs'):
+            u.verify(self.package, installed=True)
+        self.assertEqual(before, u.tree(self.root))
 
     def test_success_retires_old_keeps_candidate_and_records_pending_permissions(self):
         u.install(self.package, False)
