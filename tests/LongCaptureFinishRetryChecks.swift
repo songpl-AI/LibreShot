@@ -31,6 +31,8 @@ private final class ScriptedFrameSource: LongCaptureFrameSource, @unchecked Send
 struct LongCaptureFinishRetryChecks {
     @MainActor static func main() async {
         do {
+            try await finishAtUpperMargin()
+            try await continueAfterUpperMargin()
             try await confirmRecoveredRange()
             try await reconnectAfterMissingRows()
             try await waitForStableFinish()
@@ -41,6 +43,49 @@ struct LongCaptureFinishRetryChecks {
             print("FAIL: \(error)")
             exit(1)
         }
+    }
+
+    @MainActor private static func finishAtUpperMargin() async throws {
+        let source = ScriptedFrameSource()
+        let session = try makeSession(source)
+        try await session.start()
+        for pixels in [2, 32] {
+            source.finalFrame = frame(offset: -pixels, time: Double(pixels))
+            guard case .resumedCapture = try await session.finish(), source.isRunning,
+                  session.progress.appendedPixelHeight == 320, session.progress.acceptedFrameCount == 1,
+                  session.progress.pendingUpperPixels == pixels,
+                  session.progress.warning?.contains("略过顶部 \(pixels) px") == true else {
+                throw CheckFailure("each changed margin must request explicit confirmation for that extent")
+            }
+        }
+        source.send(frame(offset: -32, time: 33))
+        source.finalFrame = frame(offset: -32, time: 34)
+        try expectExactImage(try await session.finish(), height: 320)
+        print("PASS: only confirming the same unresolved upper margin exports the exact committed range")
+    }
+
+    @MainActor private static func continueAfterUpperMargin() async throws {
+        for finalOffset in [0, -64, 1000] {
+            let source = ScriptedFrameSource()
+            let session = try makeSession(source)
+            try await session.start()
+            source.send(frame(offset: -32, time: 1))
+            source.finalFrame = frame(offset: -32, time: 2)
+            guard case .resumedCapture = try await session.finish() else {
+                throw CheckFailure("stable blank alone must not be committed")
+            }
+            source.finalFrame = frame(offset: finalOffset, time: 3)
+            if finalOffset == 1000 {
+                guard case .resumedCapture = try await session.finish(),
+                      session.progress.warning?.contains("滚回") == true else {
+                    throw CheckFailure("an upper-margin confirmation cannot authorize a real gap")
+                }
+                await session.cancel()
+            } else {
+                try expectExactImage(try await session.finish(), height: 320 - finalOffset, start: finalOffset)
+            }
+        }
+        print("PASS: settled return, continuing into content and a real gap resolve independently")
     }
 
     @MainActor private static func confirmRecoveredRange() async throws {
@@ -176,12 +221,12 @@ struct LongCaptureFinishRetryChecks {
         return try LongCaptureSession(region: region, initialImage: image(offset: 0), frameSource: source)
     }
 
-    @MainActor private static func expectExactImage(_ result: LongCaptureSession.FinishResult, height: Int) throws {
+    @MainActor private static func expectExactImage(_ result: LongCaptureSession.FinishResult, height: Int, start: Int = 0) throws {
         guard case .completed(let resultImage) = result else {
             throw CheckFailure("Finish must return the completed image")
         }
         let output = resultImage.cgImage(forProposedRect: nil, context: nil, hints: nil)
-        let reference = image(offset: 0, height: height)
+        let reference = image(offset: start, height: height)
         guard let output, output.width == reference.width, output.height == reference.height,
               output.dataProvider?.data as Data? == reference.dataProvider?.data as Data? else {
             throw CheckFailure("Finish must preserve every expected pixel")
@@ -196,8 +241,9 @@ struct LongCaptureFinishRetryChecks {
         let width = 240
         var bytes = [UInt8](repeating: 255, count: width * height * 4)
         for y in 0..<height {
+            if (-32..<0).contains(offset + y) { continue }
             for x in 0..<width {
-                var hash = UInt32((offset + y) * width + x) &* 0x9e3779b9
+                var hash = UInt32(truncatingIfNeeded: (offset + y) * width + x) &* 0x9e3779b9
                 hash ^= hash >> 16
                 hash = hash &* 0x7feb352d
                 let value = UInt8(truncatingIfNeeded: hash >> 16)

@@ -569,6 +569,14 @@ class OverlayWindowController: NSWindowController {
         longCaptureSubscriptions.removeAll()
         session.$progress
             .combineLatest(session.$status)
+            .map { progress, status in
+                // Avoid flashing a hint for every line gap. Only delay the
+                // label, never the frame processing or the Finish decision.
+                let pending = status == .capturing && progress.warning == nil && progress.pendingUpperPixels > 0
+                return Just((progress, status))
+                    .delay(for: .milliseconds(pending ? 300 : 0), scheduler: RunLoop.main)
+            }
+            .switchToLatest()
             .receive(on: RunLoop.main)
             .sink { [weak self] progress, status in
                 guard let self,
@@ -586,6 +594,8 @@ class OverlayWindowController: NSWindowController {
         case .capturing:
             if let warning = progress.warning {
                 viewModel.longCaptureStatusText = warning
+            } else if progress.pendingUpperPixels > 0 {
+                viewModel.longCaptureStatusText = "顶部待确认，请继续向上滚动"
             } else if progress.acceptedFrameCount == 0 {
                 viewModel.longCaptureStatusText = "滚动目标区域，按回车完成，按 Esc 取消"
             } else {

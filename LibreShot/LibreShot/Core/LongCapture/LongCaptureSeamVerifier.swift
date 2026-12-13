@@ -25,10 +25,21 @@ enum LongCaptureSeamVerifier {
         guard let first = columns.first, start < prefix.height,
               let data = prefix.dataProvider?.data, let base = CFDataGetBytePtr(data) else { return false }
         defer { withExtendedLifetime(data) {} }
-        let reference = base + start * prefix.bytesPerRow + first * 4
+        let startRow = base + start * prefix.bytesPerRow
+        var reference = startRow + first * 4
+        // A single outlier, including at the reference pixel itself, cannot
+        // distinguish a real page from a noisy rubber-band background.
+        if columns.count >= 3 {
+            let second = startRow + columns[1] * 4
+            if memcmp(second, startRow + columns[2] * 4, 4) == 0 { reference = second }
+        }
+        var different = 0
         for y in start..<prefix.height {
             let row = base + y * prefix.bytesPerRow
-            for x in columns where memcmp(row + x * 4, reference, 4) != 0 { return true }
+            for x in columns where memcmp(row + x * 4, reference, 4) != 0 {
+                different += 1
+                if different >= 2 { return true }
+            }
         }
         return false
     }

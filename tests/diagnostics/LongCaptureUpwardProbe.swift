@@ -5,14 +5,23 @@ import AppKit
 struct LongCaptureUpwardProbe {
     static let side = 480
 
+    enum Expected {
+        case exact(CGImage)
+        case pending(Int)
+        case gap
+    }
+
     // Rows [-32, 0) are white. A 32px move into this part of a real page
     // looks exactly like pulling the first screen down over a white background.
-    static func page(start: Int, height: Int = side, dot: Bool = false) -> CGImage {
+    static func page(start: Int, height: Int = side, blank: Int = 32,
+                     dot: Bool = false, chrome: Bool = false, rightStart: Int? = nil) -> CGImage {
         var pixels = [UInt8](repeating: 255, count: side * height * 4)
         for y in 0..<height {
-            let row = y + start
+            let fixed = chrome && (y < 28 || y >= height - 24)
             for x in 0..<side {
-                if (-32..<0).contains(row) && !(dot && row == -32 && x == 240) { continue }
+                let origin = x < side / 2 ? start : (rightStart ?? start)
+                let row = fixed ? 10000 + (y < 28 ? y : height - y) : y + origin - (chrome ? 28 : 0)
+                if (-blank..<0).contains(row) && !(dot && row == -32 && x == 240) { continue }
                 var bits = UInt32(truncatingIfNeeded: row * side + x + 1)
                 bits ^= bits >> 16; bits &*= 0x7feb352d; bits ^= bits >> 15
                 bits &*= 0x846ca68b; bits ^= bits >> 16
@@ -31,16 +40,36 @@ struct LongCaptureUpwardProbe {
 
     @MainActor static func main() throws {
         let first = page(start: 0), white = page(start: -32)
-        let cases: [(String, [CGImage], CGImage?)] = [
-            ("down", [white, first], page(start: -32, height: 512)),
-            ("up-flat", [first, white], nil),
-            ("up-dot", [first, page(start: -32, dot: true)], page(start: -32, height: 512, dot: true)),
-            ("up-continue", [first, white, page(start: -64)], page(start: -64, height: 544)),
-            ("bounce", [first, white, first], first),
-            ("gap", [first, page(start: -700)], nil)
+        let continued = page(start: -64, height: 544)
+        let longMargin = [0, -80, -160, -240, -320, -380, -400].map { page(start: $0, blank: 380) }
+        let cases: [(String, [CGImage], Expected)] = [
+            ("down", [white, first], .exact(page(start: -32, height: 512))),
+            ("up-flat", [first, white, white], .pending(32)),
+            ("up-dot-bounce", [first, page(start: -32, dot: true), first], .exact(first)),
+            ("up-dot-content", [first, page(start: -32, dot: true), page(start: -64, dot: true)],
+             .exact(page(start: -64, height: 544, dot: true))),
+            ("up-short", [first, page(start: -1), page(start: -2), page(start: -4), white, white, page(start: -64)],
+             .exact(continued)),
+            ("up-long", longMargin, .exact(page(start: -400, height: 880, blank: 380))),
+            ("up-reverse", [first, white, page(start: -12), first, page(start: 80)], .exact(page(start: 0, height: 560))),
+            ("up-again", [first, page(start: 120), first, white, page(start: -64)], .exact(page(start: -64, height: 664))),
+            ("up-past-seed", [page(start: 160), first, white, page(start: -64), first], .exact(page(start: -64, height: 704))),
+            ("up-fixed-bars", [0, -2, -32, -64].map { page(start: $0, chrome: true) },
+             .exact(page(start: -64, height: 544, chrome: true))),
+            ("up-long-fixed-bars", [0, -80, -160, -240, -310, -360, -380].map {
+                page(start: $0, blank: 360, chrome: true)
+            }, .exact(page(start: -380, height: 860, blank: 360, chrome: true))),
+            ("up-continue", [first, white, page(start: -64)], .exact(continued)),
+            ("bounce", [first, white, first], .exact(first)),
+            ("gap", [first, page(start: -700)], .gap),
+            ("gap-before-margin", [first, page(start: -700), white], .gap),
+            ("gap-after-margin", [first, white, page(start: -700)], .gap),
+            ("no-landmark", [first, page(start: -320, blank: 480), page(start: -480, blank: 480)], .gap),
+            ("independent-panes", [first, white, page(start: -80, rightStart: -112)], .gap)
         ]
+        let strict = CommandLine.arguments.contains("--require-continuity")
         var errors = 0
-        for (name, frames, reference) in cases {
+        for (name, frames, expected) in cases {
             let accumulator = LongCaptureFrameAccumulator()
             _ = try accumulator.seed(image: frames[0])
             // Inspect the same transition independently, without modifying the app's logging.
@@ -65,20 +94,24 @@ struct LongCaptureUpwardProbe {
             }
             let result = output.map { String($0.height) } ?? "blocked"
             print("\(name)  first=\(diagnostics.outcome)  warnings=\(warnings)  output=\(result)")
-            if let reference {
-                if output.map({ LongCaptureFrameDeduplicator.samePixels($0, reference) }) != true {
-                    print("ERROR: \(name) output differs from the independent page")
-                    errors += 1
-                }
-            } else if name == "gap" && output != nil {
-                print("ERROR: missing coverage exported")
-                errors += 1
+            let passed: Bool
+            switch expected {
+            case .exact(let reference):
+                passed = (!strict || warnings == 0)
+                    && output.map { LongCaptureFrameDeduplicator.samePixels($0, reference) } == true
+            case .pending(let pixels):
+                passed = warnings == 0 && output == nil && accumulator.pendingUpperPixels == pixels
+                    && accumulator.requiresRangeConfirmation
+            case .gap:
+                passed = warnings > 0 && output == nil
+                    && (try? accumulator.renderFinalImage(allowUnverifiedRange: true)) == nil
             }
-            if name == "up-continue" && warnings > 0 && CommandLine.arguments.contains("--require-continuity") {
-                print("ERROR: temporary whitespace broke a continuous upward scroll")
+            if !passed {
+                print("ERROR: \(name) failed the continuity, coverage or pixel check")
                 errors += 1
             }
         }
+        print("RESULT: \(cases.count - errors)/\(cases.count) upward and control scenarios passed")
         if errors > 0 { exit(1) }
     }
 }

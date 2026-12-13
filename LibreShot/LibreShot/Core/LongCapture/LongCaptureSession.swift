@@ -116,7 +116,11 @@ final class LongCaptureSession: ObservableObject {
                 do {
                     if case LongCaptureError.incompleteCapture = error, frames.requiresRangeConfirmation {
                         awaitingRangeConfirmation = true
-                        try await resumeAfterFailedFinish(warning: "可能漏截，再按完成仅保存已接部分")
+                        let pixels = frames.pendingUpperPixels
+                        let message = pixels > 0
+                            ? "再按完成将略过顶部 \(pixels) px"
+                            : "可能漏截，再按完成仅保存已接部分"
+                        try await resumeAfterFailedFinish(warning: message)
                     } else {
                         awaitingRangeConfirmation = false
                         try await resumeAfterFailedFinish(warning: warning)
@@ -200,7 +204,8 @@ final class LongCaptureSession: ObservableObject {
     }
     
     private func record(_ progress: LongCaptureProgress) {
-        if progress.warning != nil || progress.appendedPixelHeight != lastObservedProgress?.appendedPixelHeight {
+        if progress.warning != nil || progress.appendedPixelHeight != lastObservedProgress?.appendedPixelHeight
+            || progress.pendingUpperPixels != lastObservedProgress?.pendingUpperPixels {
             awaitingRangeConfirmation = false
         }
         lastObservedProgress = progress

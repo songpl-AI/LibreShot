@@ -12,6 +12,8 @@ struct LongCaptureProgress: Equatable {
     let acceptedFrameCount: Int
     let appendedPixelHeight: Int
     var warning: String? = nil
+    /// The viewport moved, but these rows could still be elastic overscroll.
+    var pendingUpperPixels: Int = 0
 }
 
 enum LongCaptureStatus: Equatable {

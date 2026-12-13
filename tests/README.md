@@ -5,7 +5,7 @@
 | 命令 | 范围 |
 | --- | --- |
 | `make lint` | Git 改动中的空白错误、Swift / Bash / Python 语法、Xcode 工程及 plist 格式、沙盒声明、常用文档本地链接 |
-| `make check` | 上述检查及换包事务、导出像素、长截图引擎三组回归。使用临时文件与合成样本 |
+| `make check` | 上述检查及换包事务、导出像素、长截图引擎与向上连续滚动回归。使用临时文件与合成样本 |
 | `make list` | 从目录列出专项脚本。用 `bash tests/run-…-checks.sh` 运行选定项 |
 
 命令行编译共用 [compile-checks.sh](compile-checks.sh)，可传输出路径和独立 Swift 入口，设置 `LIBRESHOT_OPTIMIZE=1` 启用优化。需要签名、交互和实际屏幕的场景按[安装验收规范](../docs/operations/install-and-permissions.md)单独验证。历次结果见 [QA 记录](../docs/qa/)。
@@ -17,7 +17,7 @@ make list | grep -E 'long-capture|upward'
 bash tests/diagnostics/run-upward-probe.sh --require-continuity
 ```
 
-严格模式单独检查从当前画面直接向上、经过空白再继续时是否误报中断。去掉参数可查看逐场景输出。回看已截内容、最终成图正确和滚动全程无误报是三个不同的观察结果。见[复现样本与对照](../docs/design/long-capture-upward-20261213.md)。
+严格模式检查起手向上经过留白时有无误报，已包含在 `make check`。回看已截内容、最终成图正确和滚动全程无误报是三个不同的观察结果。见[复现样本与对照](../docs/design/long-capture-upward-20261213.md)。
 
 人工检查可用 `python3 -m http.server 8768 --bind 127.0.0.1 --directory tests/fixtures` 启动[编号页面](http://127.0.0.1:8768/capture-check.html)。从页面中间分别起手向上、向下，再测折返，核对首步提示、编号、接缝和保存的 PNG。已有公开图像可用 `LIBRESHOT_CAPTURE_FIXTURE=/absolute/path/image.png bash tests/run-issue4-checks.sh` 逐像素对照。
 

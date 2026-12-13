@@ -8,6 +8,7 @@ enum LongCaptureConnectionState {
     case empty
     case atFrontier
     case revisiting
+    case pendingUpperMargin
     case unresolved(LongCaptureError)
 }
 
@@ -23,7 +24,10 @@ final class LongCaptureFrameAccumulator {
     }
     // Returning to a known position proves connectivity here, but says nothing
     // about the extent reached during an unmatched jump. Never retain gap frames.
-    var requiresRangeConfirmation: Bool { stitcher.hasUnverifiedViews && !hasUnmatchedFrame }
+    var requiresRangeConfirmation: Bool {
+        !hasUnmatchedFrame && (stitcher.hasUnverifiedViews || pendingUpperPixels > 0)
+    }
+    var pendingUpperPixels: Int { stitcher.pendingUpperPixels }
     private var frameSequence = 0
     private var previousTimestamp: CFTimeInterval?
     /// Per-frame matcher traces are opt-in because formatting/logging on the
@@ -64,12 +68,13 @@ final class LongCaptureFrameAccumulator {
         let timestampDelta = previousTimestamp.map { frame.timestamp - $0 }
         previousTimestamp = frame.timestamp
         let wasUnmatched = hasUnmatchedFrame
+        let wasPending = pendingUpperPixels > 0
         switch deduplicator.process(frame: frame) {
         case .ignore:
             // Returning to the last accepted position clears the retry warning.
             connection = .atFrontier
             stitcher.restoreFrontier()
-            guard wasUnmatched else {
+            guard wasUnmatched || wasPending else {
                 if traceEnabled {
                     let elapsed = (CFAbsoluteTimeGetCurrent() - processingStart) * 1000
                     logger.notice("Long capture frame=\(sequence) ts=\(String(format: "%.3f", frame.timestamp), privacy: .public) delta=\(timestampDelta.map { String(format: "%.3f", $0) } ?? "-", privacy: .public) decision=ignore accepted=\(self.stitcher.acceptedFrameCount) height=\(self.stitcher.totalPixelHeight) elapsedMs=\(String(format: "%.2f", elapsed), privacy: .public) reason=deduplicated")
@@ -82,7 +87,9 @@ final class LongCaptureFrameAccumulator {
             }
         case .accept:
             let result = stitcher.append(frame: frame)
-            if result.accepted {
+            if pendingUpperPixels > 0 {
+                connection = .pendingUpperMargin
+            } else if result.accepted {
                 connection = result.isRevisit ? .revisiting : .atFrontier
             } else {
                 connection = .unresolved(stitcher.lastFailure ?? .incompleteCapture)
@@ -107,7 +114,8 @@ final class LongCaptureFrameAccumulator {
             warning = independentScrollWarning ?? "当前画面未接上，请回滚到上次位置，再小幅滚动。"
         } else { warning = stitcher.lastFailure?.localizedDescription }
         return LongCaptureProgress(acceptedFrameCount: stitcher.acceptedFrameCount,
-                                   appendedPixelHeight: stitcher.totalPixelHeight, warning: warning)
+                                   appendedPixelHeight: stitcher.totalPixelHeight, warning: warning,
+                                   pendingUpperPixels: pendingUpperPixels)
     }
 
     var independentScrollWarning: String? {
@@ -131,7 +139,7 @@ final class LongCaptureFrameAccumulator {
             outcome = "unverified-range"
             throw LongCaptureError.incompleteCapture
         }
-        let image = try stitcher.renderValidatedImage()
+        let image = try stitcher.renderValidatedImage(allowPendingUpperMargin: allowUnverifiedRange)
         outcome = "success"
         return image
     }
@@ -189,9 +197,19 @@ final class LongCaptureStitcher {
         let body: LongCaptureSeamVerifier.MovingBody
     }
 
+    /// Only geometry is provisional. Never keep an extra stream buffer or
+    /// change the document's fixed bars until a prefix has been committed.
+    private struct UpperMargin {
+        let growth: Int
+        let header: Int
+        let footer: Int
+    }
+
     private let overlapMatcher = LongCaptureOverlapMatcher()
     private let document: LongCaptureDocumentStore
     private var upperImage: CGImage?
+    private var pendingUpperMargin: UpperMargin?
+    var pendingUpperPixels: Int { pendingUpperMargin?.growth ?? 0 }
     private var frontierImage: CGImage?
     private var revisit: Revisit?
     private var footerImage: CGImage?
@@ -245,11 +263,14 @@ final class LongCaptureStitcher {
     /// an unmatched observation, including with a new timestamp, is not.
     func restoreFrontier() {
         revisit = nil
+        pendingUpperMargin = nil
         lastFailure = nil
     }
 
     private func result(accepted: Bool, appendedPixelHeight: Int, outcome: String,
-                        isRevisit: Bool = false, error: LongCaptureError? = nil) -> LongCaptureAppendResult {
+                        isRevisit: Bool = false, error: LongCaptureError? = nil,
+                        margin: UpperMargin? = nil) -> LongCaptureAppendResult {
+        pendingUpperMargin = margin
         lastFailure = accepted ? nil : (error ?? .incompleteCapture)
         lastAppendDiagnostics.outcome = outcome
         lastAppendDiagnostics.totalHeightAfter = totalPixelHeight
@@ -351,6 +372,7 @@ final class LongCaptureStitcher {
             return result(accepted: false, appendedPixelHeight: 0, outcome: "revisit-frontier-mismatch")
         }
         if forward == nil, reverse == nil {
+            if let continuation = continueUpperMargin(image) { return continuation }
             let stationary = overlapMatcher.isStationaryRedraw(previous: frontierImage, current: image)
             lastAppendDiagnostics.stationary = overlapMatcher.lastStationaryDiagnostics
             diagnosticTrace.event("event=stationary-proof accepted=\(stationary) details={\(overlapMatcher.lastStationaryDiagnostics.traceSummary)}")
@@ -493,6 +515,33 @@ final class LongCaptureStitcher {
         return result(accepted: true, appendedPixelHeight: appendHeight, outcome: "forward-append")
     }
 
+    /// After p provisional rows, the old page occupied the last H-p body rows.
+    /// Compare only that window to measure the next signed displacement.
+    /// This lets us cross a long blank without guessing from scroll events or
+    /// weakening the normal matcher's overlap requirement for arbitrary jumps.
+    private func continueUpperMargin(_ image: CGImage) -> LongCaptureAppendResult? {
+        guard let margin = pendingUpperMargin, let upperImage,
+              hasMatchingFooter(upperImage, image, height: margin.footer) else { return nil }
+        let remaining = image.height - margin.header - margin.footer - margin.growth
+        let oldRect = CGRect(x: 0, y: margin.header, width: image.width, height: remaining)
+        let newRect = oldRect.offsetBy(dx: 0, dy: CGFloat(margin.growth))
+        guard remaining >= 32, let previous = upperImage.cropping(to: oldRect),
+              let current = image.cropping(to: newRect) else { return nil }
+        let growth: Int
+        if LongCaptureFrameDeduplicator.samePixels(previous, current) {
+            growth = margin.growth
+        } else {
+            guard let motion = verifiedRevisitMotion(from: previous, to: current, footerHeight: 0) else { return nil }
+            growth = margin.growth - motion.shift
+        }
+        // Require the entire surviving seam against the real committed edge.
+        // A blank screen, a conflicting pane or a repaint cannot bridge a gap.
+        guard growth > 0, let body = LongCaptureSeamVerifier.movingBody(
+            previous: image, current: upperImage, shift: growth, footerHeight: margin.footer,
+            allowRedraw: false, bodyStart: margin.header) else { return nil }
+        return extendTop(image, by: growth, fromTop: true, body: body, footer: margin.footer)
+    }
+
     private func extendTop(_ image: CGImage, by growth: Int, fromTop: Bool,
                            body: LongCaptureSeamVerifier.MovingBody,
                            footer: Int) -> LongCaptureAppendResult {
@@ -527,7 +576,14 @@ final class LongCaptureStitcher {
         // A translated viewport with only a flat newly exposed margin is also
         // produced by macOS rubber-banding. Wait for identifiable page content.
         guard LongCaptureSeamVerifier.hasVisibleContent(prefix, from: header, columns: upperBody.columns) else {
-            return result(accepted: false, appendedPixelHeight: 0, outcome: "unproven-upper-margin")
+            // A connected, featureless edge is inconclusive. Do not move either
+            // committed boundary or let it clear an earlier unresolved failure.
+            guard lastFailure == nil, !hasUnverifiedViews else {
+                return result(accepted: false, appendedPixelHeight: 0, outcome: "unresolved-before-margin",
+                              error: lastFailure)
+            }
+            return result(accepted: true, appendedPixelHeight: 0, outcome: "pending-upper-margin",
+                          isRevisit: true, margin: UpperMargin(growth: growth, header: header, footer: footer))
         }
         let footerTrim = fixedFooterHeight == nil ? footer : 0
         var nextFooter = footerImage
@@ -548,16 +604,16 @@ final class LongCaptureStitcher {
         return result(accepted: true, appendedPixelHeight: growth, outcome: "upper-extend", isRevisit: true)
     }
 
-    private func verifiedRevisitMotion(from previous: CGImage, to image: CGImage)
+    private func verifiedRevisitMotion(from previous: CGImage, to image: CGImage, footerHeight: Int? = nil)
         -> (shift: Int, body: LongCaptureSeamVerifier.MovingBody)? {
-        guard hasMatchingFooter(previous, image) else { return nil }
+        let footerHeight = footerHeight ?? fixedFooterHeight ?? 0
+        guard hasMatchingFooter(previous, image, height: footerHeight) else { return nil }
         let evidence = LongCaptureMotionEvidence(previous: previous, current: image)
         let forward = overlapMatcher.match(previous: previous, current: image)
         let forwardDiagnostics = overlapMatcher.lastDiagnostics
         let reverse = overlapMatcher.match(previous: image, current: previous)
         let reverseDiagnostics = overlapMatcher.lastDiagnostics
         if let forward, let reverse, abs(forward.confidence - reverse.confidence) < 0.025 { return nil }
-        let footerHeight = fixedFooterHeight ?? 0
         if let reverse, reverse.confidence > (forward?.confidence ?? -.infinity) {
             let shift = image.height - reverse.overlapHeight
             guard let body = evidence.movingBody(match: reverse, reversed: true,
@@ -571,9 +627,9 @@ final class LongCaptureStitcher {
         return (shift, body)
     }
 
-    private func hasMatchingFooter(_ a: CGImage, _ b: CGImage) -> Bool {
-        guard let fixedFooterHeight, fixedFooterHeight > 0 else { return true }
-        return LongCaptureSeamVerifier.sameSuffix(previous: a, current: b, height: fixedFooterHeight)
+    private func hasMatchingFooter(_ a: CGImage, _ b: CGImage, height: Int? = nil) -> Bool {
+        let footer = height ?? fixedFooterHeight ?? 0
+        return footer == 0 || LongCaptureSeamVerifier.sameSuffix(previous: a, current: b, height: footer)
     }
 
     private func matchesDocument(_ image: CGImage, at offset: Int, body: LongCaptureSeamVerifier.MovingBody) -> Bool {
@@ -604,8 +660,9 @@ final class LongCaptureStitcher {
                       outcome: LongCaptureTrace.errorLabel(failure), error: failure)
     }
 
-    func renderValidatedImage() throws -> NSImage {
+    func renderValidatedImage(allowPendingUpperMargin: Bool = false) throws -> NSImage {
         if let lastFailure { throw lastFailure }
+        guard pendingUpperPixels == 0 || allowPendingUpperMargin else { throw LongCaptureError.incompleteCapture }
         guard document.count > 0 else { throw LongCaptureError.noStableFrame }
         let start = diagnosticTrace.startTime()
         diagnosticTrace.event("event=render-start output=\(document.width ?? 0)x\(totalPixelHeight) segmentCount=\(document.count) footerHeight=\(footerImage?.height ?? 0)")

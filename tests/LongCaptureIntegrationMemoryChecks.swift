@@ -129,6 +129,22 @@ struct LongCaptureIntegrationMemoryChecks {
         bidirectional = nil
         check(upperTracker.releases.count == positions.count, "finishing a bidirectional session releases both edges")
 
+        let marginTracker = ProviderTracker()
+        var pending: LongCaptureFrameAccumulator? = LongCaptureFrameAccumulator(limits: spillLimits)
+        let margins = [0, 2, 32, 160, 320, 380, 380, 320, 32]
+        for (index, margin) in margins.enumerated() {
+            let progress = autoreleasepool {
+                pending!.process(frame: .init(image: trackedDocument(offset: -margin, id: index,
+                    tracker: marginTracker, blankRows: margin), timestamp: Double(index)))
+            }
+            let released = Dictionary(uniqueKeysWithValues: (0...index).dropFirst().map { ($0, 1) })
+            check(progress?.pendingUpperPixels == margin && progress?.appendedPixelHeight == 480 &&
+                  progress?.acceptedFrameCount == 1 && marginTracker.releases == released,
+                  "pending \(margin)px releases the stream buffer and keeps the original 480px extent")
+        }
+        pending = nil
+        check(marginTracker.releases.count == margins.count, "ending a pending session releases the seed")
+
         // Failed append transactions must remain failures when the same frame
         // repeats. Only returning to the exact accepted frontier restores export.
         var outputLimits = LongCaptureLimits()
@@ -238,8 +254,12 @@ struct LongCaptureIntegrationMemoryChecks {
         image(provider: CGDataProvider(data: Data(pixels(offset: offset, height: height)) as CFData)!, height: height)
     }
 
-    static func trackedDocument(offset: Int, id: Int, tracker: ProviderTracker) -> CGImage {
-        let pixels = pixels(offset: offset, height: 480)
+    static func trackedDocument(offset: Int, id: Int, tracker: ProviderTracker, blankRows: Int = 0) -> CGImage {
+        var pixels = pixels(offset: offset, height: 480)
+        if blankRows > 0 {
+            let count = blankRows * 480 * 4
+            pixels.replaceSubrange(0..<count, with: repeatElement(UInt8.max, count: count))
+        }
         let allocation = malloc(pixels.count)!
         _ = pixels.withUnsafeBytes { memcpy(allocation, $0.baseAddress!, pixels.count) }
         let info = Unmanaged.passRetained(ProviderOwnership(id: id, tracker: tracker)).toOpaque()
