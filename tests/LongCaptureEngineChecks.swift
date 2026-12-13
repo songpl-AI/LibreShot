@@ -175,6 +175,54 @@ struct LongCaptureEngineChecks {
         _ = feed(ambiguous, periodic(offset: 7), 2)
         incomplete(ambiguous, "repeated ambiguous periodic content cannot fabricate a seam")
 
+        // The compositor paints a translucent toolbar shadow *after* scrolling.
+        // It matches neither at screen coordinates nor at document coordinates.
+        for path in [[700, 698, 678, 510, 320, 180, 292, 460, 640, 780],
+                     [200, 220, 370, 550, 708, 588, 420, 262, 120]] {
+            let chat = LongCaptureFrameAccumulator(limits: .init(residentDocumentBytes: 0))
+            var low = path[0], high = low
+            for (index, offset) in path.enumerated() {
+                low = min(low, offset)
+                high = max(high, offset)
+                let progress = feed(chat, shaded(offset), index)
+                check(progress?.warning == nil && progress?.appendedPixelHeight == 480 + high - low,
+                      "translucent edges keep the real extent at \(offset)")
+            }
+            exact(chat, shaded(low, height: 480 + high - low),
+                  "replace the covered edges exactly once, including after a deep reversal")
+            _ = feed(chat, shaded(path.last! + 96, changeRow: 220), path.count)
+            incomplete(chat, "a different paragraph is not an edge effect")
+        }
+        let shadedSeed = shaded(0)
+        let shadedRedraw = shaded(0, changeRow: 465)
+        check(LongCaptureFrameDeduplicator.samePosition(shadedSeed, shadedRedraw)
+              && !LongCaptureFrameDeduplicator.samePixels(shadedSeed, shadedRedraw),
+              "edge animation can settle but the latest frame still needs validation")
+        check(!LongCaptureFrameDeduplicator.samePosition(shadedSeed, shaded(1)),
+              "a one-pixel body scroll resets the quiet window")
+        // On a return to the initial viewport the composer shadow can
+        // extend four rows farther than it did on the first pass. These
+        // newly exposed rows are outside the adjacent pair's overlap.
+        let returning = LongCaptureFrameAccumulator()
+        _ = feed(returning, shaded(220), 0)
+        _ = feed(returning, shaded(100), 1)
+        _ = feed(returning, shaded(220, shadow: 46), 2)
+        exact(returning, shaded(100, height: 600),
+              "a four-pixel shadow change on return preserves the recorded bottom edge")
+        let isolated = LongCaptureFrameAccumulator()
+        _ = feed(isolated, shadedSeed, 0)
+        _ = feed(isolated, shaded(20, changeRow: 90), 1)
+        incomplete(isolated, "a separate changed line cannot enlarge the toolbar shadow")
+
+        let disconnected = LongCaptureFrameAccumulator()
+        _ = feed(disconnected, shaded(480), 0)
+        _ = feed(disconnected, shaded(478), 1)
+        _ = feed(disconnected, shaded(1300), 2)
+        incomplete(disconnected, "translucent edges cannot bridge a real gap")
+
+        _ = feed(disconnected, shaded(478), 3)
+        incomplete(disconnected, "returning from a real gap cannot silently lose the excursion")
+
         let stableFooter = LongCaptureFrameAccumulator()
         for (index, offset) in [0, 120, 240, 360].enumerated() {
             _ = feed(stableFooter, document(offset: offset, footer: 20), index)
@@ -254,6 +302,21 @@ struct LongCaptureEngineChecks {
             }
         }
         return image(pixels, width: width, height: height)
+    }
+
+    static func shaded(_ offset: Int, height: Int = 480, changeRow: Int? = nil, shadow: Int = 42) -> CGImage {
+        let base = document(offset: offset, height: height)
+        var bytes = Array(base.dataProvider!.data! as Data)
+        for y in 0..<height {
+            let alpha = max(0, 12 - y, shadow - (height - 1 - y))
+            guard alpha > 0 || y == changeRow else { continue }
+            for x in 0..<480 {
+                let i = (y * 480 + x) * 4
+                let value = UInt8(Int(bytes[i]) * (64 - alpha) / 64)
+                for c in 0..<3 { bytes[i + c] = y == changeRow ? 0 : value }
+            }
+        }
+        return image(bytes, width: 480, height: height)
     }
 
     static func oneLevelTallRedraw(_ original: CGImage) -> CGImage {

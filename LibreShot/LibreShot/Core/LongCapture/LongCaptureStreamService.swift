@@ -314,7 +314,7 @@ nonisolated private final class LongCaptureFinalFrameObserver: @unchecked Sendab
         self.height = height
         self.trace = trace
         window = LongCaptureFrameSettlement(startedAt: ProcessInfo.processInfo.systemUptime,
-            areEqual: { LongCaptureFrameDeduplicator.samePixels($0.image, $1.image) })!
+            areEqual: { LongCaptureFrameDeduplicator.samePosition($0.image, $1.image) })!
     }
 
     func start() {

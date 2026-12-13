@@ -168,7 +168,18 @@ final class LongCaptureFrameDeduplicator {
 
     func markAccepted(image: CGImage) { acceptedImage = image }
 
+    /// Only for the quiet timer. A flashing control near a window edge
+    /// must not prevent a settled body from reaching final seam validation.
+    nonisolated static func samePosition(_ a: CGImage, _ b: CGImage) -> Bool {
+        if samePixels(a, b) { return true }
+        return compareRows(a, b, inset: min(320, a.height / 4))
+    }
+
     nonisolated static func samePixels(_ a: CGImage, _ b: CGImage) -> Bool {
+        compareRows(a, b, inset: 0)
+    }
+
+    private nonisolated static func compareRows(_ a: CGImage, _ b: CGImage, inset: Int) -> Bool {
         guard a.width == b.width, a.height == b.height,
               a.bitsPerComponent == b.bitsPerComponent, a.bitsPerPixel == b.bitsPerPixel,
               a.bitmapInfo == b.bitmapInfo, a.decode == nil, b.decode == nil,
@@ -181,10 +192,17 @@ final class LongCaptureFrameDeduplicator {
               CFDataGetLength(ad) >= (a.height - 1) * a.bytesPerRow + rowBytes,
               CFDataGetLength(bd) >= (b.height - 1) * b.bytesPerRow + rowBytes else { return false }
         // Padding is not image content and may differ between capture buffers.
-        for y in 0..<a.height {
-            if memcmp(ap + y * a.bytesPerRow, bp + y * b.bytesPerRow, rowBytes) != 0 { return false }
+        var distinct = Set<Int>()
+        for y in inset..<(a.height - inset) {
+            let row = ap + y * a.bytesPerRow
+            if memcmp(row, bp + y * b.bytesPerRow, rowBytes) != 0 { return false }
+            if inset > 0, distinct.count < 16 {
+                var hash = Hasher()
+                hash.combine(bytes: UnsafeRawBufferPointer(start: row, count: rowBytes))
+                distinct.insert(hash.finalize())
+            }
         }
-        return true
+        return inset == 0 || distinct.count >= 16
     }
 }
 
@@ -215,6 +233,7 @@ final class LongCaptureStitcher {
     private var revisit: Revisit?
     private var footerImage: CGImage?
     private var fixedFooterHeight: Int?
+    private var viewportEdges: (top: Int, bottom: Int)?
     private var initialFrameHeight = 0
     private(set) var totalPixelHeight = 0
     private(set) var acceptedFrameCount = 0
@@ -326,6 +345,19 @@ final class LongCaptureStitcher {
         }
         let evidence = LongCaptureMotionEvidence(previous: frontierImage, current: image)
         let frontierOffset = totalPixelHeight - initialFrameHeight
+        if (fixedFooterHeight ?? 0) == 0 {
+            let pair = revisit.map { LongCaptureMotionEvidence(previous: $0.image, current: image) } ?? evidence
+            if let motion = pair.viewportMotion(edges: viewportEdges) {
+                return trackViewport(image, from: revisit?.documentOffset ?? frontierOffset, motion: motion)
+            }
+            if viewportEdges != nil {
+                if let revisit, LongCaptureFrameDeduplicator.samePixels(revisit.image, image) {
+                    return result(accepted: true, appendedPixelHeight: 0, outcome: "revisit-duplicate", isRevisit: true)
+                }
+                if pair.hasWidespreadChange { rememberUnverifiedView(image) }
+                return result(accepted: false, appendedPixelHeight: 0, outcome: "viewport-unmatched")
+            }
+        }
         var requiredAppendHeight: Int?
         if let revisit {
             if LongCaptureFrameDeduplicator.samePixels(frontierImage, image) {
@@ -602,6 +634,58 @@ final class LongCaptureStitcher {
         upperImage = LongCaptureImageSampling.copyPixels(of: image, maximumBytes: document.limits.maximumFrameBytes)
         revisit = Revisit(image: image, documentOffset: 0, body: upperBody)
         return result(accepted: true, appendedPixelHeight: growth, outcome: "upper-extend", isRevisit: true)
+    }
+
+    /// Keep both outer edges in the document, but place each new cut inside
+    /// the verified overlap. On reversal, newly uncovered rows must agree
+    /// with the stored document, not just the adjacent viewport.
+    private func trackViewport(_ image: CGImage, from origin: Int,
+                               motion: LongCaptureMotionEvidence.ViewportMotion) -> LongCaptureAppendResult {
+        let offset = origin + motion.shift
+        let h = image.height
+        let end = totalPixelHeight - h
+        let top = max(viewportEdges?.top ?? 0, motion.top)
+        let bottom = max(viewportEdges?.bottom ?? 0, motion.bottom)
+        // On a revisit, newly exposed rows are outside the adjacent pair's
+        // overlap. A compositor shadow can reach several pixels farther over
+        // them. Keep a small guard only along a proven edge, never accumulate
+        // it across frames or trim these pixels from the finished document.
+        func inset(_ depth: Int) -> Int { depth == 0 ? 0 : depth + 8 }
+        let first = max(0, -offset) + inset(top)
+        let last = h - max(0, offset - end) - inset(bottom)
+        guard last - first >= 32,
+              document.firstDifferentRow(from: image, documentStart: offset + first, imageStart: first,
+                                          rowCount: last - first, normalizeInput: true) == -1 else {
+            return result(accepted: false, appendedPixelHeight: 0, outcome: "viewport-document-mismatch")
+        }
+        let growth = max(0, -offset, offset - end)
+        if growth > 0 {
+            guard document.permits(width: image.width, height: totalPixelHeight + growth) else {
+                return result(accepted: false, appendedPixelHeight: 0, outcome: "output-limit", error: .resourceLimit)
+            }
+            let upward = offset < 0
+            let cut = first + (last - first) / 2
+            let rect = CGRect(x: 0, y: upward ? 0 : cut, width: image.width, height: upward ? cut : h - cut)
+            guard let crop = image.cropping(to: rect),
+                  let strip = LongCaptureDocumentStore.detached(crop, maximumBytes: document.limits.maximumFrameBytes) else {
+                return result(accepted: false, appendedPixelHeight: 0, outcome: "viewport-copy-failed", error: .rendererFailed)
+            }
+            do {
+                let replaced = strip.height - growth
+                if upward { try document.prepend(strip, replacingTop: replaced, trimmingFooter: 0) }
+                else { try document.append(strip, replacingBottom: replaced) }
+            } catch { return storageFailure(error) }
+            totalPixelHeight += growth
+            acceptedFrameCount += 1
+        }
+        viewportEdges = (top, bottom)
+        let atBottom = offset >= end
+        if atBottom && growth > 0 { frontierImage = image }
+        upperImage = nil
+        revisit = atBottom ? nil : Revisit(image: image, documentOffset: max(0, offset),
+                                           body: .init(firstRow: top, columns: Array(0..<image.width)))
+        return result(accepted: true, appendedPixelHeight: growth, outcome: "viewport-connected",
+                      isRevisit: !atBottom || growth == 0)
     }
 
     private func matchDirections(from previous: CGImage, to image: CGImage,

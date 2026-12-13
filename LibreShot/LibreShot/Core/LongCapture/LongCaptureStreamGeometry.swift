@@ -8,12 +8,12 @@ nonisolated struct LongCaptureStreamGeometry {
     let width: Int
     let height: Int
 
-    // Leave room for matching and seam verification. Measured P95 was
-    // ~35 ms at 1280x800 and ~55 ms at 2000x1120. Keep the existing
-    // 100 ms interval above the largest profiled viewport.
+    // A 100 ms gap can skip an entire laptop viewport on a trackpad flick.
+    // Keep the native pixels and the same bounded queue, but sample common
+    // Retina selections often enough to retain a verifiable overlap.
     var minimumFrameInterval: CFTimeInterval {
-        if width <= 1280 * 800 / height { return 1.0 / 20 }
-        if width <= 2000 * 1120 / height { return 1.0 / 15 }
+        if width <= 2560 * 1024 / height { return 1.0 / 30 }
+        if width <= 2560 * 1600 / height { return 1.0 / 15 }
         return 1.0 / 10
     }
 

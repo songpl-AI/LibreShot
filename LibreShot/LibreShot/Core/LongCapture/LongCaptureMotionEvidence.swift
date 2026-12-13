@@ -229,6 +229,116 @@ final class LongCaptureMotionEvidence {
         return (a, b)
     }
 
+    /// Translucent controls composite differently over each screenful. The
+    /// document under them still moves as a unit. Locate that translation via
+    /// unique whole rows, then prove a contiguous, unobscured interior seam.
+    struct ViewportMotion {
+        let shift: Int
+        let top: Int
+        let bottom: Int
+    }
+
+    func viewportMotion(edges: (top: Int, bottom: Int)?) -> ViewportMotion? {
+        let h = previous.height, w = previous.width
+        guard h >= 128, w >= 32, let (a, b) = pixels(previous, current) else { return nil }
+        defer { withExtendedLifetime((a, b)) {} }
+        let (u, v) = fingerprints(a, b)
+        if edges == nil && u == v { return nil }
+
+        func uniqueRows(_ values: [Int]) -> [Int: Int] {
+            var rows: [Int: Int] = [:]
+            for (y, value) in values.enumerated() {
+                rows[value] = rows[value] == nil ? y : -1
+            }
+            return rows
+        }
+        let left = uniqueRows(u), right = uniqueRows(v)
+        var votes: [Int: Int] = [:]
+        for (key, i) in left where i >= 0 {
+            if let j = right[key], j >= 0 { votes[i - j, default: 0] += 1 }
+        }
+        // Repeated toolbars and message labels can vote for a second shift.
+        // Count only explanations that survive the full interior comparison.
+        let candidates = votes.filter { $0.value >= 16 && ($0.key != 0 || edges != nil) }
+        guard candidates.count <= 8 else { return nil }
+        var verified: ViewportMotion?
+        for shift in candidates.keys {
+            guard let motion = verify(shift) else { continue }
+            guard verified == nil else { return nil }
+            verified = motion
+        }
+        return verified
+
+        func verify(_ shift: Int) -> ViewportMotion? {
+            let startA = max(0, shift), startB = max(0, -shift)
+            let overlap = h - abs(shift)
+            let limit = min(320, h / 4, overlap / 3)
+            var top = 0, bottom = 0
+            for y in 0..<overlap where u[startA + y] != v[startB + y] {
+                if y < limit { top = y + 1 }
+                else if y >= overlap - limit { bottom = max(bottom, overlap - y) }
+                else { return nil }
+            }
+
+            // A few altered glyphs or an isolated patch near the seam are not
+            // evidence of a viewport overlay. Require a broad edge effect. Leave
+            // truly fixed, opaque toolbars to the ordinary fixed-footer matcher.
+            func shadedEdge(_ depth: Int, atTop: Bool) -> Bool {
+                let known = atTop ? edges?.top : edges?.bottom
+                if depth <= (known ?? 0) { return true }
+                // An unrelated line inside the document must not extend
+                // the edge mask across a clean stretch of matching pixels.
+                let outer = known ?? 0
+                var clean = 0
+                for i in outer..<depth {
+                    let y = atTop ? i : overlap - 1 - i
+                    clean = u[startA + y] == v[startB + y] ? clean + 1 : 0
+                    if clean >= 16 { return false }
+                }
+                let band = atTop ? u.prefix(depth) : u.suffix(depth)
+                let other = atTop ? v.prefix(depth) : v.suffix(depth)
+                if band.elementsEqual(other), Set(band).count == 1 { return false }
+                for i in 0..<depth {
+                    let y = atTop ? i : overlap - 1 - i
+                    if u[startA + y] == v[startB + y] { continue }
+                    let first = a.row(startA + y), second = b.row(startB + y)
+                    var changed = 0
+                    for x in 0..<w where memcmp(first + x * 4, second + x * 4, 4) != 0 {
+                        changed += 1
+                        if changed >= max(16, w / 16) { return true }
+                    }
+                }
+                return false
+            }
+            guard edges != nil || top + bottom > 0,
+                  shadedEdge(top, atTop: true), shadedEdge(bottom, atTop: false),
+                  overlap - top - bottom >= max(64, h / 8) else { return nil }
+            var landmarks = 0
+            for y in top..<(overlap - bottom) {
+                let key = u[startA + y]
+                if left[key] == startA + y && right[key] == startB + y { landmarks += 1 }
+                guard memcmp(a.row(startA + y), b.row(startB + y), w * 4) == 0 else { return nil }
+            }
+            guard landmarks >= 16 else { return nil }
+            return ViewportMotion(shift: shift, top: top, bottom: bottom)
+        }
+    }
+
+    var hasWidespreadChange: Bool {
+        guard let (u, v) = cachedRows else { return true }
+        let center = (u.count / 4)..<(u.count - u.count / 4)
+        return center.lazy.filter { u[$0] != v[$0] }.count * 3 >= center.count
+    }
+
+    private var cachedRows: ([Int], [Int])?
+    private func fingerprints(_ a: Pixels, _ b: Pixels) -> ([Int], [Int]) {
+        if let cachedRows { return cachedRows }
+        let columns = 0..<previous.width
+        let rows = (Self.rowHashes(a, columns: columns), Self.rowHashes(b, columns: columns))
+        cachedRows = rows
+        return rows
+    }
+
     /// A fast flick may leave less than a quarter screen in common. Use the
     /// raw row sequence in both directions, without interpolating any rows.
     /// The fingerprint is only a search index: compare the whole overlap
@@ -239,8 +349,7 @@ final class LongCaptureMotionEvidence {
         defer { withExtendedLifetime((a, b)) {} }
         let minimum = max(64, (height + 7) / 8)
         let width = previous.width
-        let u = Self.rowHashes(a, columns: 0..<width)
-        let v = Self.rowHashes(b, columns: 0..<width)
+        let (u, v) = fingerprints(a, b)
         let down = Self.suffixMatches(u, v, minimumOverlap: minimum)
         let up = Self.suffixMatches(v, u, minimumOverlap: minimum)
         guard down.count + up.count == 1, let motion = down.first ?? up.first,

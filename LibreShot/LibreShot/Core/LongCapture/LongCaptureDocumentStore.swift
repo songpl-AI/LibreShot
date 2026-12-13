@@ -130,12 +130,26 @@ final class LongCaptureDocumentStore {
               top < totalHeight - footer, prefix.height > top else {
             throw LongCaptureDocumentStoreError.invalidPlacement
         }
-        let growth = prefix.height - top
-        let (height, overflow) = (totalHeight - footer).addingReportingOverflow(growth)
-        guard !overflow, permits(width: prefix.width, height: height) else {
+        try extend(with: prefix, trimmingTop: top, trimmingBottom: footer, atTop: true)
+    }
+
+    /// Replace the last viewport's obscured rows and add new rows in one
+    /// transaction, preserving the old document if copying or spilling fails.
+    func append(_ suffix: CGImage, replacingBottom bottom: Int) throws {
+        guard width == suffix.width, bottom >= 0, bottom < totalHeight, suffix.height > bottom else {
+            throw LongCaptureDocumentStoreError.invalidPlacement
+        }
+        try extend(with: suffix, trimmingTop: 0, trimmingBottom: bottom, atTop: false)
+    }
+
+    private func extend(with edge: CGImage, trimmingTop top: Int, trimmingBottom footer: Int, atTop: Bool) throws {
+        let growth = atTop ? edge.height - top : 0
+        let (height, overflow) = (totalHeight - footer - top).addingReportingOverflow(edge.height)
+        guard !overflow, permits(width: edge.width, height: height) else {
             throw LongCaptureDocumentStoreError.outputLimit
         }
-        var proposed = [try makeStrip(prefix, at: 0)]
+        var proposed: [Strip] = []
+        if atTop { proposed.append(try makeStrip(edge, at: 0)) }
         for var strip in strips {
             let start = max(top, strip.yOffset)
             let end = min(totalHeight - footer, strip.yOffset + strip.height)
@@ -153,6 +167,10 @@ final class LongCaptureDocumentStore {
                 }
                 proposed.append(try makeStrip(copy, at: start + growth))
             }
+        }
+        if !atTop {
+            guard proposed.count < limits.maximumSegments else { throw LongCaptureDocumentStoreError.segmentLimit }
+            proposed.append(try makeStrip(edge, at: totalHeight - footer))
         }
         try commit(proposed, residentBudget: limits.residentDocumentBytes)
     }
