@@ -26,12 +26,11 @@ With a configured Developer ID Application certificate, use `bash build_release.
 
 ## Checks and contributions
 
-See [tests/README.md](../tests/README.md) for test entry points and coverage, including:
+Run these commands from the repository root. See the [test guide](../tests/README.md) for environment requirements and options.
 
 ```bash
-bash tests/run-tool-properties-checks.sh
-bash tests/run-toolbar-checks.sh
-bash tests/run-issue25-checks.sh
+make check
+make list
 ```
 
 Detailed evidence lives in `docs/qa/`; historical changes are in the [changelog](../CHANGELOG.md). Publishing and Issue replies follow the [release workflow](operations/release-and-issue-response.md).

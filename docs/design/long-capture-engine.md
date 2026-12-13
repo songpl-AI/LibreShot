@@ -2,6 +2,8 @@
 
 日期：2026-10-11。独立 Swift 实现；[外部源码研究](long-capture-references-20261011.md)固定了参考版本与边界。未引入 OpenCV、FFT/WASM 或移植 GPL 代码。
 
+> 本文记录 2026-10-11 的设计。当前行为见[引擎源码](../../LibreShot/LibreShot/Core/LongCapture/)，起手向上滚动的复现和待验证假设见[专项分析](long-capture-upward-20261213.md)。
+
 ## 分层
 
 `冻结预览选区 seed + ScreenCaptureKit → LongCaptureFrameAccumulator → LongCaptureStitcher → LongCaptureDocumentStore → editor`

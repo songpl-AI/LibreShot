@@ -26,12 +26,11 @@ bash build_release.sh --ad-hoc
 
 ## 检查与贡献
 
-检查入口与覆盖范围见 [tests/README.md](../tests/README.md)，例如：
+从仓库根目录运行以下命令。环境要求和专项参数见[测试入口](../tests/README.md)。
 
 ```bash
-bash tests/run-tool-properties-checks.sh
-bash tests/run-toolbar-checks.sh
-bash tests/run-issue25-checks.sh
+make check
+make list
 ```
 
 详细记录保留在 `docs/qa/`，历史更新见 [CHANGELOG](../CHANGELOG.md)。发布及 Issue 回复遵循 [发布流程](operations/release-and-issue-response.md)。
