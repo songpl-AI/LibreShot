@@ -31,6 +31,7 @@ private final class ScriptedFrameSource: LongCaptureFrameSource, @unchecked Send
 struct LongCaptureFinishRetryChecks {
     @MainActor static func main() async {
         do {
+            try await quietCaptureAndRestart()
             try await finishAtUpperMargin()
             try await continueAfterUpperMargin()
             try await confirmRecoveredRange()
@@ -45,6 +46,34 @@ struct LongCaptureFinishRetryChecks {
         }
     }
 
+    @MainActor private static func quietCaptureAndRestart() async throws {
+        let source = ScriptedFrameSource()
+        let session = try makeSession(source)
+        try await session.start()
+        for (time, offset) in [-12, 0, 1000].enumerated() {
+            source.send(frame(offset: offset, time: Double(time + 1)))
+            await Task.yield()
+            guard session.progress.statusText == "长截图中", !session.progress.offersRestart else {
+                throw CheckFailure("neither a provisional margin nor a transient mismatch should interrupt scrolling")
+            }
+        }
+        source.finalFrame = frame(offset: 1000, time: 4)
+        for _ in 0..<2 {
+            guard case .resumedCapture = try await session.finish(), session.progress.offersRestart,
+                  session.progress.statusText == "长图不完整", session.progress.acceptedFrameCount == 1 else {
+                throw CheckFailure("Finish cannot discard the start, ask for a scroll direction or invent missing rows")
+            }
+        }
+        guard case .resumedCapture = try await session.finish(restartFromHere: true),
+              session.progress.statusText == "长截图中", !session.progress.offersRestart, source.isRunning,
+              source.startedSelections.allSatisfy({ $0 == source.startedSelections.first }) else {
+            throw CheckFailure("explicit restart should keep the selection and clear the old failure")
+        }
+        source.finalFrame = frame(offset: 920, time: 5)
+        try expectExactImage(try await session.finish(), height: 400, start: 920)
+        print("PASS: uninterrupted recording, no automatic truncation and explicit same-selection restart")
+    }
+
     @MainActor private static func finishAtUpperMargin() async throws {
         let source = ScriptedFrameSource()
         let session = try makeSession(source)
@@ -54,7 +83,7 @@ struct LongCaptureFinishRetryChecks {
             guard case .resumedCapture = try await session.finish(), source.isRunning,
                   session.progress.appendedPixelHeight == 320, session.progress.acceptedFrameCount == 1,
                   session.progress.pendingUpperPixels == pixels,
-                  session.progress.warning?.contains("略过顶部 \(pixels) px") == true else {
+                  session.progress.statusText.contains("略过顶部 \(pixels) px") == true else {
                 throw CheckFailure("each changed margin must request explicit confirmation for that extent")
             }
         }
@@ -77,7 +106,7 @@ struct LongCaptureFinishRetryChecks {
             source.finalFrame = frame(offset: finalOffset, time: 3)
             if finalOffset == 1000 {
                 guard case .resumedCapture = try await session.finish(),
-                      session.progress.warning?.contains("滚回") == true else {
+                      session.progress.offersRestart else {
                     throw CheckFailure("an upper-margin confirmation cannot authorize a real gap")
                 }
                 await session.cancel()
@@ -97,18 +126,18 @@ struct LongCaptureFinishRetryChecks {
         }
         source.finalFrame = frame(offset: 160, time: 5)
         guard case .resumedCapture = try await session.finish(),
-              session.progress.warning?.contains("仅保存") == true else {
+              session.progress.statusText.contains("仅保存") == true else {
             throw CheckFailure("returning to connected rows must not silently discard an unobserved interval")
         }
         source.send(frame(offset: 240, time: 6))
         source.finalFrame = frame(offset: 240, time: 7)
         guard case .resumedCapture = try await session.finish(),
-              session.progress.warning?.contains("仅保存") == true else {
+              session.progress.statusText.contains("仅保存") == true else {
             throw CheckFailure("an extended range requires its own confirmation")
         }
         source.finalFrame = frame(offset: 1600, time: 8)
         guard case .resumedCapture = try await session.finish(),
-              session.progress.warning?.contains("滚回") == true else {
+              session.progress.offersRestart else {
             throw CheckFailure("a pending confirmation cannot bypass an unmatched final frame")
         }
         source.finalFrame = frame(offset: 240, time: 9)
@@ -129,7 +158,7 @@ struct LongCaptureFinishRetryChecks {
         guard case .resumedCapture = try await session.finish(), session.status == .capturing, source.isRunning else {
             throw CheckFailure("first Finish must return to live capture with the same selection")
         }
-        guard session.progress.appendedPixelHeight == 400, session.progress.warning?.contains("滚回") == true,
+        guard session.progress.appendedPixelHeight == 400, session.progress.offersRestart,
               source.startedSelections.count == 2, source.startedSelections.first == source.startedSelections.last else {
             throw CheckFailure("failed Finish must keep the confirmed 400px and restart the same selection with guidance")
         }
@@ -137,7 +166,7 @@ struct LongCaptureFinishRetryChecks {
         source.send(frame(offset: 160, time: 4))
         source.finalFrame = frame(offset: 160, time: 5)
         guard case .resumedCapture = try await session.finish(),
-              session.progress.warning?.contains("仅保存") == true else {
+              session.progress.statusText.contains("仅保存") == true else {
             throw CheckFailure("after a gap, the connected range must be confirmed")
         }
         try expectExactImage(try await session.finish(), height: 480)
@@ -156,7 +185,7 @@ struct LongCaptureFinishRetryChecks {
         for _ in 0..<2 {
             guard case .resumedCapture = try await session.finish(), session.status == .capturing,
                   source.isRunning, session.progress.appendedPixelHeight == 400,
-                  session.progress.warning?.contains("稳定") == true else {
+                  session.progress.statusText.contains("稳定") == true else {
                 throw CheckFailure("each unstable Finish must keep the 400px and show the stability guidance")
             }
         }

@@ -149,6 +149,7 @@ class OverlayViewModel: ObservableObject {
     private var selectionLoupeCopyToken = UUID()
     @Published var captureMode: CaptureMode = .normal
     @Published var longCaptureStatusText: String = "拖动选择滚动区域"
+    @Published var longCaptureOffersRestart = false
     @Published private(set) var translationSource: NSImage?
     // Keep one model per translation session even when toolbar layout moves
     // between SwiftUI branches. Type erasure preserves the macOS 13 target.

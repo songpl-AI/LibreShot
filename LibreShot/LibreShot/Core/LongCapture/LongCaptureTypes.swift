@@ -11,9 +11,13 @@ struct LongCaptureRegion {
 struct LongCaptureProgress: Equatable {
     let acceptedFrameCount: Int
     let appendedPixelHeight: Int
+    /// Transient alignment results are for the engine and diagnostics only.
     var warning: String? = nil
     /// The viewport moved, but these rows could still be elastic overscroll.
     var pendingUpperPixels: Int = 0
+    var notice: String? = nil
+    var offersRestart = false
+    var statusText: String { notice ?? "长截图中" }
 }
 
 enum LongCaptureStatus: Equatable {
@@ -43,9 +47,9 @@ enum LongCaptureError: LocalizedError {
         case .rendererFailed:
             return "长截图拼接失败"
         case .incompleteCapture:
-            return "有滚动画面未能接上，本次未生成完整长截图。请重新框选可滚动内容，小幅向上或向下滚动，保留至少三分之一的重叠区域。"
+            return "部分内容缺失，未生成完整长图。"
         case .resourceLimit:
-            return "长截图已达到图像内存上限。请回到上次接上的位置完成截图，或分段截取。"
+            return "长截图已达到内存上限"
         case .storageFailed:
             return "长截图临时存储失败，未生成完整图片。请检查可用磁盘空间后重试。"
         }

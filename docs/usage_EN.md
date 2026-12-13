@@ -58,9 +58,9 @@ Choose Edit Annotations from the context menu to edit in place. Changes persist 
 
 Global recall of the most recent capture and history browsing are not included. `⌘P` is an editing shortcut.
 
-Start scrolling capture from the menu bar or capture toolbar. Select a region, then scroll while keeping overlapping content between frames. Return finishes; Esc cancels. The result opens for scrolling, zooming and annotation by default. Disable post-capture editing in Settings for a preview-first copy/save workflow.
+Start scrolling capture from the menu bar or capture toolbar. Select a region and scroll up or down. You can reverse direction during capture. Press Return to finish or Esc to cancel. The result opens for scrolling, zooming and annotation by default. Disable post-capture editing in Settings for a preview-first copy/save workflow.
 
-If a frame fails to connect, scroll back to the last connected position and retrace the missing area in smaller steps. If a gap warning appears when you finish, keep scrolling to fill the gap or choose Finish again to keep only the connected portion.
+If the capture is incomplete when you finish, choose “从这里重截” (Restart here) to discard this attempt and start again from the current view with the same selection. If a second Finish would omit the top margin or keep only the connected portion, check the indicated range before confirming.
 
 ## OCR and translation
 

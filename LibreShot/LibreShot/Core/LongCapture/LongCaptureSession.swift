@@ -84,7 +84,7 @@ final class LongCaptureSession: ObservableObject {
         }
     }
     
-    func finish() async throws -> FinishResult {
+    func finish(restartFromHere: Bool = false) async throws -> FinishResult {
         let finishStart = diagnosticTrace.startTime()
         // Frame state still belongs to outputQueue until stop has drained it.
         diagnosticTrace.event("event=finish-requested selectionRect=\(LongCaptureTrace.rect(region.selectionRect))")
@@ -102,6 +102,18 @@ final class LongCaptureSession: ObservableObject {
             MemoryTrace.mark("long_stream_stopped")
             #endif
             guard let frames else { throw LongCaptureError.noStableFrame }
+            // Only the dedicated restart button may replace a document. A
+            // repeated Return always tries to finish the original selection.
+            if restartFromHere {
+                guard let finalFrame else { throw LongCaptureError.unstableFinish }
+                let replacement = LongCaptureFrameAccumulator(trace: diagnosticTrace)
+                let baseline = try replacement.seed(image: finalFrame.image)
+                self.frames = replacement
+                awaitingRangeConfirmation = false
+                lastObservedProgress = baseline
+                try await resumeCapture()
+                return .resumedCapture
+            }
             if let finalFrame {
                 let finalProgress = frames.process(frame: finalFrame)
                 if let finalProgress { record(finalProgress) }
@@ -120,10 +132,11 @@ final class LongCaptureSession: ObservableObject {
                         let message = pixels > 0
                             ? "再按完成将略过顶部 \(pixels) px"
                             : "可能漏截，再按完成仅保存已接部分"
-                        try await resumeAfterFailedFinish(warning: message)
+                        try await resumeCapture(notice: message)
                     } else {
                         awaitingRangeConfirmation = false
-                        try await resumeAfterFailedFinish(warning: warning)
+                        try await resumeCapture(notice: warning,
+                            offersRestart: error as? LongCaptureError == .incompleteCapture && frames.independentScrollWarning == nil)
                     }
                     return .resumedCapture
                 } catch {
@@ -167,22 +180,23 @@ final class LongCaptureSession: ObservableObject {
     private static func retryWarning(for error: Error, independentScroll: String?) -> String? {
         switch error {
         case LongCaptureError.incompleteCapture:
-            return independentScroll ?? "已保留截图内容。请滚回上次接上的位置，再按回车完成。"
+            return independentScroll ?? "长图不完整"
         case LongCaptureError.unstableFinish:
-            return "已保留截图内容。请等画面稳定后，再按回车完成。"
+            return "请等画面稳定后再完成"
         default:
             return nil
         }
     }
 
-    private func resumeAfterFailedFinish(warning: String) async throws {
+    private func resumeCapture(notice: String? = nil, offersRestart: Bool = false) async throws {
         // finishFrame has drained the old stream. Publish the latest confirmed
         // height and skip queued progress from that stream before reopening it.
         let previousProgress = lastObservedProgress
         await MainActor.run {
             self.progressLock.withLock { self.latestProgress = nil }
             var retryProgress = previousProgress ?? self.progress
-            retryProgress.warning = warning
+            retryProgress.notice = notice
+            retryProgress.offersRestart = offersRestart
             self.progress = retryProgress
             self.status = .capturing
         }

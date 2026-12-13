@@ -66,6 +66,23 @@ struct LongCaptureEngineChecks {
         exact(connected, document(offset: 0, height: 723),
               "accumulator and duplicate endpoint preserve exact 723px document")
 
+        // The normal contrast search stops at 75% of a viewport. A fast
+        // scroll can still leave a unique, pixel-identical band on both sides.
+        for path in [[0, 392, 784], [784, 392, 0], [392, 0, 392, 784]] {
+            let fast = LongCaptureFrameAccumulator()
+            for (index, offset) in path.enumerated() {
+                let p = feed(fast, document(offset: offset), index)
+                check(p?.warning == nil, "fast vertical motion remains connected at \(offset) in \(path)")
+            }
+            exact(fast, document(offset: 0, height: 1264), "fast motion preserves all original rows in \(path)")
+        }
+        let deceptive = LongCaptureFrameAccumulator()
+        _ = feed(deceptive, document(offset: 0), 0)
+        var altered = Array(document(offset: 392).dataProvider!.data! as Data)
+        for y in 0..<88 { altered[(y * 480 + 237) * 4] ^= 0xff }
+        _ = feed(deceptive, image(altered, width: 480, height: 480), 1)
+        incomplete(deceptive, "a conflicting narrow column cannot pass a short overlap")
+
         let revisit = LongCaptureFrameAccumulator()
         for (index, offset) in [0, 120, 240, 180, 120, 240, 360].enumerated() {
             let progress = feed(revisit, document(offset: offset), index)

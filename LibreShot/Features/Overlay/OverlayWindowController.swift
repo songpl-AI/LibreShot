@@ -429,7 +429,7 @@ class OverlayWindowController: NSWindowController {
         let geometry = LongCaptureStreamGeometry(region: region, displayPixelWidth: preview.width,
                                                   displayPixelHeight: preview.height)
         let refresh = currentCaptureMode == .normal && previewImageLoader == nil
-        viewModel.longCaptureStatusText = "正在对齐首帧"
+        viewModel.longCaptureStatusText = "正在准备长截图"
         longCaptureStartTask = Task { @MainActor [weak self] in
             guard let self, self.captureGeneration == generation, !Task.isCancelled else { return }
             var initial = frozen
@@ -461,14 +461,30 @@ class OverlayWindowController: NSWindowController {
         }
         longCaptureSession = session
         longCaptureActionInFlight = false
+        // Keep the input-intercepting selector up until the excluded-app
+        // stream has started. Otherwise a first flick can move the source
+        // several screens during SCShareableContent lookup and stream setup.
+        do {
+            try await session.start()
+        } catch {
+            guard captureGeneration == generation, longCaptureSession === session,
+                  !longCaptureActionInFlight, !Task.isCancelled else { return }
+            finishOverlaySession()
+            onCancel()
+            onError?(error)
+            return
+        }
+        guard captureGeneration == generation, longCaptureSession === session,
+              !longCaptureActionInFlight, !Task.isCancelled else { return }
         bindLongCaptureSession(session, generation: generation)
         updateLongCaptureStatus(progress: session.progress, status: session.status)
         longCaptureGuideOverlay?.close()
         longCaptureGuideOverlay = LongCaptureGuideOverlay(
             viewModel: viewModel,
             region: region,
-            onFinish: { [weak self] in
-                self?.finishLongCapture(generation: generation, onFinish: onFinish, onError: onError, onCancel: onCancel)
+            onFinish: { [weak self] restart in
+                self?.finishLongCapture(generation: generation, onFinish: onFinish, onError: onError,
+                                        onCancel: onCancel, restartFromHere: restart)
             },
             onCancel: { [weak self] in
                 self?.cancelOverlayFlow(generation: generation, onCancel: onCancel)
@@ -485,25 +501,18 @@ class OverlayWindowController: NSWindowController {
         installLongCaptureKeyMonitors(generation: generation, onFinish: onFinish, onError: onError, onCancel: onCancel)
         popCrosshairCursor()
         reactivatePreviousApplication()
-        
-        do {
-            try await session.start()
-        } catch {
-            guard captureGeneration == generation, longCaptureSession === session else { return }
-            finishOverlaySession()
-            onCancel()
-            onError?(error)
-        }
     }
 
     private func finishLongCapture(
         generation: UUID,
         onFinish: ((NSImage) -> Void)?,
         onError: ((Error) -> Void)?,
-        onCancel: @escaping () -> Void
+        onCancel: @escaping () -> Void,
+        restartFromHere: Bool = false
     ) {
-        guard let session = longCaptureSession,
+        guard let session = longCaptureSession, longCaptureGuideOverlay != nil,
               captureGeneration == generation,
+              !restartFromHere || session.progress.offersRestart,
               !longCaptureActionInFlight else { return }
         longCaptureActionInFlight = true
         viewModel.longCaptureStatusText = "正在生成长截图"
@@ -515,7 +524,7 @@ class OverlayWindowController: NSWindowController {
         longCaptureFinishTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let result = try await session.finish()
+                let result = try await session.finish(restartFromHere: restartFromHere)
                 await MainActor.run {
                     guard self.captureGeneration == generation, self.longCaptureSession === session else { return }
                     self.longCaptureFinishTask = nil
@@ -569,14 +578,6 @@ class OverlayWindowController: NSWindowController {
         longCaptureSubscriptions.removeAll()
         session.$progress
             .combineLatest(session.$status)
-            .map { progress, status in
-                // Avoid flashing a hint for every line gap. Only delay the
-                // label, never the frame processing or the Finish decision.
-                let pending = status == .capturing && progress.warning == nil && progress.pendingUpperPixels > 0
-                return Just((progress, status))
-                    .delay(for: .milliseconds(pending ? 300 : 0), scheduler: RunLoop.main)
-            }
-            .switchToLatest()
             .receive(on: RunLoop.main)
             .sink { [weak self] progress, status in
                 guard let self,
@@ -588,18 +589,16 @@ class OverlayWindowController: NSWindowController {
     }
     
     private func updateLongCaptureStatus(progress: LongCaptureProgress, status: LongCaptureStatus) {
+        let offersRestart = status == .capturing && progress.offersRestart
+        if viewModel.longCaptureOffersRestart != offersRestart {
+            viewModel.longCaptureOffersRestart = offersRestart
+        }
         switch status {
         case .idle:
             viewModel.longCaptureStatusText = "正在准备长截图"
         case .capturing:
-            if let warning = progress.warning {
-                viewModel.longCaptureStatusText = warning
-            } else if progress.pendingUpperPixels > 0 {
-                viewModel.longCaptureStatusText = "顶部待确认，请继续向上滚动"
-            } else if progress.acceptedFrameCount == 0 {
-                viewModel.longCaptureStatusText = "滚动目标区域，按回车完成，按 Esc 取消"
-            } else {
-                viewModel.longCaptureStatusText = "已采集 \(progress.acceptedFrameCount) 帧 · 当前高度 \(progress.appendedPixelHeight) px · 回车完成"
+            if viewModel.longCaptureStatusText != progress.statusText {
+                viewModel.longCaptureStatusText = progress.statusText
             }
         case .paused:
             viewModel.longCaptureStatusText = "已暂停，按回车完成，按 Esc 取消"
@@ -857,7 +856,7 @@ class OverlayWindowController: NSWindowController {
 private final class LongCaptureGuideOverlay {
     private let viewModel: OverlayViewModel
     private let region: LongCaptureRegion
-    private let onFinish: () -> Void
+    private let onFinish: (Bool) -> Void
     private let onCancel: () -> Void
     private var dimmingWindows: [NSWindow] = []
     private var borderWindows: [NSWindow] = []
@@ -866,7 +865,7 @@ private final class LongCaptureGuideOverlay {
     init(
         viewModel: OverlayViewModel,
         region: LongCaptureRegion,
-        onFinish: @escaping () -> Void,
+        onFinish: @escaping (Bool) -> Void,
         onCancel: @escaping () -> Void
     ) {
         self.viewModel = viewModel
@@ -1040,7 +1039,7 @@ private final class LongCaptureStatusWindow: NSWindow {
 
 private struct LongCaptureFloatingStatusView: View {
     @ObservedObject var viewModel: OverlayViewModel
-    let onFinish: () -> Void
+    let onFinish: (Bool) -> Void
     let onCancel: () -> Void
     
     var body: some View {
@@ -1057,8 +1056,13 @@ private struct LongCaptureFloatingStatusView: View {
                 onCancel()
             }
             .buttonStyle(LongCaptureStatusButtonStyle())
+            if viewModel.longCaptureOffersRestart {
+                Button("从这里重截") { onFinish(true) }
+                    .buttonStyle(LongCaptureStatusButtonStyle())
+                    .help("保留选区，放弃本次内容，从当前画面重新开始")
+            }
             Button("完成") {
-                onFinish()
+                onFinish(false)
             }
             .buttonStyle(LongCaptureStatusButtonStyle(primary: true))
         }

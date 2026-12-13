@@ -102,25 +102,26 @@ final class LongCaptureFrameAccumulator {
             }
         }
         if hasUnmatchedFrame != wasUnmatched {
-            if traceEnabled {
-                logger.notice("Long capture unmatched=\(self.hasUnmatchedFrame), accepted=\(self.stitcher.acceptedFrameCount), height=\(self.stitcher.totalPixelHeight), frame=\(frame.image.width)x\(frame.image.height), match={\(self.stitcher.lastAppendDiagnostics.summary, privacy: .public)}")
-            } else {
-                logger.notice("Long capture unmatched=\(self.hasUnmatchedFrame), accepted=\(self.stitcher.acceptedFrameCount), height=\(self.stitcher.totalPixelHeight), frame=\(frame.image.width)x\(frame.image.height)")
-            }
+            // Record the transition, not just the eventual Finish attempt.
+            // These diagnostics contain dimensions and scores only, no pixels.
+            let reason = hasUnmatchedFrame ? stitcher.lastAppendDiagnostics.summary : "recovered"
+            let delta = timestampDelta.map { String(format: "%.0f", $0 * 1000) } ?? "first"
+            logger.notice("Long capture unmatched=\(self.hasUnmatchedFrame) sequence=\(sequence) deltaMs=\(delta, privacy: .public) accepted=\(self.stitcher.acceptedFrameCount) height=\(self.stitcher.totalPixelHeight) frame=\(frame.image.width)x\(frame.image.height) match={\(reason, privacy: .public)}")
         }
         let warning: String?
         if !hasUnmatchedFrame { warning = nil }
         else if stitcher.lastFailure == .incompleteCapture {
-            warning = independentScrollWarning ?? "当前画面未接上，请回滚到上次位置，再小幅滚动。"
+            warning = independentScrollWarning ?? LongCaptureError.incompleteCapture.localizedDescription
         } else { warning = stitcher.lastFailure?.localizedDescription }
         return LongCaptureProgress(acceptedFrameCount: stitcher.acceptedFrameCount,
                                    appendedPixelHeight: stitcher.totalPixelHeight, warning: warning,
-                                   pendingUpperPixels: pendingUpperPixels)
+                                   pendingUpperPixels: pendingUpperPixels,
+                                   notice: stitcher.lastFailure == .incompleteCapture ? nil : warning)
     }
 
     var independentScrollWarning: String? {
         guard hasUnmatchedFrame, stitcher.lastAppendDiagnostics.outcome == "independent-scroll" else { return nil }
-        return "选区内的内容滚动距离不同。已保留接好的部分，请滚回上次位置完成，或重新框选其中一栏。"
+        return "多栏独立滚动，请只选其中一栏"
     }
 
     func renderFinalImage(allowUnverifiedRange: Bool = false) throws -> NSImage {
@@ -356,11 +357,10 @@ final class LongCaptureStitcher {
                 requiredAppendHeight = offset - frontierOffset
             }
         }
-        let forward = overlapMatcher.match(previous: frontierImage, current: image)
-        let forwardDiagnostics = overlapMatcher.lastDiagnostics
-        let reverse = overlapMatcher.match(previous: image, current: frontierImage)
+        let (forward, reverse, forwardDiagnostics, reverseDiagnostics) = matchDirections(
+            from: frontierImage, to: image, evidence: evidence, footer: fixedFooterHeight ?? 0)
         lastAppendDiagnostics.forward = forwardDiagnostics
-        lastAppendDiagnostics.reverse = overlapMatcher.lastDiagnostics
+        lastAppendDiagnostics.reverse = reverseDiagnostics
         // With no proposed translation the frames remain disconnected. Searching
         // for a second motion in every column cannot reconnect a missing screen.
         defer {
@@ -604,15 +604,35 @@ final class LongCaptureStitcher {
         return result(accepted: true, appendedPixelHeight: growth, outcome: "upper-extend", isRevisit: true)
     }
 
+    private func matchDirections(from previous: CGImage, to image: CGImage,
+                                 evidence: LongCaptureMotionEvidence, footer: Int)
+        -> (LongCaptureOverlapMatch?, LongCaptureOverlapMatch?, LongCaptureMatchDiagnostics, LongCaptureMatchDiagnostics) {
+        if footer == 0, let shift = evidence.exactVerticalShift() {
+            let overlap = image.height - abs(shift)
+            let match = LongCaptureOverlapMatch(overlapHeight: overlap, confidence: 1)
+            let details = LongCaptureMatchDiagnostics(outcome: "matched", width: image.width, height: image.height,
+                rowTop: 0, rowBottom: image.height - 1, candidateCount: 1, contenderCount: 1,
+                bestShift: abs(shift), bestError: 0, overlapHeight: overlap, confidence: 1,
+                previousWidth: image.width, previousHeight: image.height,
+                currentWidth: image.width, currentHeight: image.height, footerHeight: 0)
+            let opposite = LongCaptureMatchDiagnostics(outcome: "no-exact-overlap")
+            return shift > 0 ? (match, nil, details, opposite) : (nil, match, opposite, details)
+        }
+        // Fixed bars, hover redraws and color drift still need the full
+        // contrast search followed by an independent moving-body check.
+        let forward = overlapMatcher.match(previous: previous, current: image)
+        let forwardDiagnostics = overlapMatcher.lastDiagnostics
+        let reverse = overlapMatcher.match(previous: image, current: previous)
+        return (forward, reverse, forwardDiagnostics, overlapMatcher.lastDiagnostics)
+    }
+
     private func verifiedRevisitMotion(from previous: CGImage, to image: CGImage, footerHeight: Int? = nil)
         -> (shift: Int, body: LongCaptureSeamVerifier.MovingBody)? {
         let footerHeight = footerHeight ?? fixedFooterHeight ?? 0
         guard hasMatchingFooter(previous, image, height: footerHeight) else { return nil }
         let evidence = LongCaptureMotionEvidence(previous: previous, current: image)
-        let forward = overlapMatcher.match(previous: previous, current: image)
-        let forwardDiagnostics = overlapMatcher.lastDiagnostics
-        let reverse = overlapMatcher.match(previous: image, current: previous)
-        let reverseDiagnostics = overlapMatcher.lastDiagnostics
+        let (forward, reverse, forwardDiagnostics, reverseDiagnostics) = matchDirections(
+            from: previous, to: image, evidence: evidence, footer: footerHeight)
         if let forward, let reverse, abs(forward.confidence - reverse.confidence) < 0.025 { return nil }
         if let reverse, reverse.confidence > (forward?.confidence ?? -.infinity) {
             let shift = image.height - reverse.overlapHeight

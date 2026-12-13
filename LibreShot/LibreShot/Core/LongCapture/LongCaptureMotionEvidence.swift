@@ -229,6 +229,39 @@ final class LongCaptureMotionEvidence {
         return (a, b)
     }
 
+    /// A fast flick may leave less than a quarter screen in common. Use the
+    /// raw row sequence in both directions, without interpolating any rows.
+    /// The fingerprint is only a search index: compare the whole overlap
+    /// byte-for-byte, and reject flat, periodic or competing alignments.
+    func exactVerticalShift() -> Int? {
+        let height = previous.height
+        guard height >= 128, previous.width >= 32, let (a, b) = pixels(previous, current) else { return nil }
+        defer { withExtendedLifetime((a, b)) {} }
+        let minimum = max(64, (height + 7) / 8)
+        let width = previous.width
+        let u = Self.rowHashes(a, columns: 0..<width)
+        let v = Self.rowHashes(b, columns: 0..<width)
+        let down = Self.suffixMatches(u, v, minimumOverlap: minimum)
+        let up = Self.suffixMatches(v, u, minimumOverlap: minimum)
+        guard down.count + up.count == 1, let motion = down.first ?? up.first,
+              motion.detailed, motion.shift > 0 else { return nil }
+        let offsetA = down.isEmpty ? 0 : motion.shift
+        let offsetB = up.isEmpty ? 0 : motion.shift
+        for row in 0..<(height - motion.shift) {
+            if memcmp(a.row(offsetA + row), b.row(offsetB + row), width * 4) != 0 { return nil }
+        }
+        return offsetA - offsetB
+    }
+
+    private static func rowHashes(_ pixels: Pixels, columns: Range<Int>) -> [Int] {
+        (0..<pixels.image.height).map { y in
+            var hash = Hasher()
+            hash.combine(bytes: UnsafeRawBufferPointer(start: pixels.row(y) + columns.lowerBound * 4,
+                                                       count: columns.count * 4))
+            return hash.finalize()
+        }
+    }
+
     private func measureBands() -> [BandMotion] {
         guard previous.width >= 16, previous.height >= 32,
               let (a, b) = pixels(previous, current) else { return [] }
@@ -239,14 +272,7 @@ final class LongCaptureMotionEvidence {
             let left = columns.lowerBound * 4, bytes = columns.count * 4
             // Equal screen columns include fixed chrome and large blank margins.
             if (0..<height).allSatisfy({ memcmp(a.row($0) + left, b.row($0) + left, bytes) == 0 }) { return }
-            func hashes(_ pixels: Pixels) -> [Int] {
-                (0..<height).map { y in
-                    var hash = Hasher()
-                    hash.combine(bytes: UnsafeRawBufferPointer(start: pixels.row(y) + left, count: bytes))
-                    return hash.finalize()
-                }
-            }
-            let u = hashes(a), v = hashes(b)
+            let u = Self.rowHashes(a, columns: columns), v = Self.rowHashes(b, columns: columns)
             let forward = Self.suffixMatches(u, v)
             let backward = Self.suffixMatches(v, u).filter { $0.shift != 0 }
             if forward.count + backward.count == 1 {
@@ -276,7 +302,7 @@ final class LongCaptureMotionEvidence {
 
     /// Prefix-function search finds every sufficiently long suffix/prefix overlap
     /// in linear time, so periodic lists cannot turn the check into a quadratic scan.
-    private static func suffixMatches(_ a: [Int], _ b: [Int]) -> [BandMotion] {
+    private static func suffixMatches(_ a: [Int], _ b: [Int], minimumOverlap: Int? = nil) -> [BandMotion] {
         let n = b.count
         var border = [Int](repeating: 0, count: n)
         var distinct: Set<Int> = [b[0]]
@@ -296,12 +322,17 @@ final class LongCaptureMotionEvidence {
             while length > 0, b[length] != row { length = border[length - 1] }
             if b[length] == row { length += 1 }
         }
-        let minimum = max(24, (n + 2) / 3, firstTexture)
+        let minimum = max(24, minimumOverlap ?? ((n + 2) / 3), firstTexture)
         var found: [BandMotion] = []
         while length >= minimum {
             // Flat-color dithering can reproduce dozens of row patterns in a
             // short cycle. Such a cycle contains no unique moving landmark.
             let period = length - border[length - 1]
+            if minimumOverlap != nil, period <= length / 2 {
+                // Do not skip a long periodic match and accept one of its
+                // shorter suffixes as the sole explanation for a fast jump.
+                return [.init(shift: n - length, detailed: false)]
+            }
             if period > length / 2 {
                 found.append(.init(shift: n - length, detailed: length >= detailedTexture))
             }
