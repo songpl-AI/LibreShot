@@ -32,6 +32,7 @@ struct LongCaptureFinishRetryChecks {
     @MainActor static func main() async {
         do {
             try await quietCaptureAndRestart()
+            try await finishAfterConfirmedMotion()
             try await finishAtUpperMargin()
             try await continueAfterUpperMargin()
             try await confirmRecoveredRange()
@@ -72,6 +73,22 @@ struct LongCaptureFinishRetryChecks {
         source.finalFrame = frame(offset: 920, time: 5)
         try expectExactImage(try await session.finish(), height: 400, start: 920)
         print("PASS: uninterrupted recording, no automatic truncation and explicit same-selection restart")
+    }
+
+    @MainActor private static func finishAfterConfirmedMotion() async throws {
+        for final in [-32, 0] {
+            let source = ScriptedFrameSource()
+            let region = LongCaptureRegion(selectionRect: CGRect(x: 0, y: 0, width: 240, height: 320),
+                                           screenRect: .zero, screenFrame: .zero, displayID: 1)
+            let session = try LongCaptureSession(region: region, initialImage: image(offset: 160), frameSource: source)
+            try await session.start()
+            source.send(frame(offset: 80, time: 1))
+            source.send(frame(offset: 0, time: 2))
+            source.send(frame(offset: -32, time: 3))
+            source.finalFrame = frame(offset: final, time: 4)
+            try expectExactImage(try await session.finish(), height: 480 - final, start: final)
+        }
+        print("PASS: only the settled end of a verified upward scroll includes blank paragraph spacing")
     }
 
     @MainActor private static func finishAtUpperMargin() async throws {

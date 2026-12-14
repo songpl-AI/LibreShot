@@ -115,7 +115,7 @@ final class LongCaptureSession: ObservableObject {
                 return .resumedCapture
             }
             if let finalFrame {
-                let finalProgress = frames.process(frame: finalFrame)
+                let finalProgress = frames.process(frame: finalFrame, settled: true)
                 if let finalProgress { record(finalProgress) }
                 diagnosticTrace.event("event=finish-final-observation ts=\(finalFrame.timestamp) unmatched=\(finalProgress?.warning != nil) height=\(finalProgress?.appendedPixelHeight ?? 0)")
             }

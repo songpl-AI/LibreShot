@@ -39,7 +39,8 @@ final class LongCaptureMotionEvidence {
               image.height <= maximumBytes / image.bytesPerRow,
               let pixels = Pixels(image), let space = image.colorSpace else { return image }
         defer { withExtendedLifetime(pixels.data) {} }
-        guard let gutter = scrollbarGutter(in: pixels) else { return image }
+        let gutters = [scrollbarGutter(in: pixels), indexGutter(in: pixels)].compactMap { $0 }
+        guard !gutters.isEmpty else { return image }
         let width = image.width, height = image.height
         let stride = image.bytesPerRow
         var data = Data(bytes: pixels.base, count: height * stride)
@@ -47,8 +48,10 @@ final class LongCaptureMotionEvidence {
             guard let base = bytes.baseAddress else { return }
             for y in 0..<height {
                 let row = base.advanced(by: y * stride)
-                let backdrop = pixels.row(y) + gutter.upperBound * 4
-                for x in gutter { memcpy(row.advanced(by: x * 4), backdrop, 4) }
+                for gutter in gutters {
+                    let backdrop = pixels.row(y) + gutter.upperBound * 4
+                    for x in gutter { memcpy(row.advanced(by: x * 4), backdrop, 4) }
+                }
             }
         }
         guard let provider = CGDataProvider(data: data as CFData),
@@ -56,6 +59,41 @@ final class LongCaptureMotionEvidence {
                 bytesPerRow: stride, space: space, bitmapInfo: image.bitmapInfo, provider: provider,
                 decode: nil, shouldInterpolate: false, intent: image.renderingIntent) else { return image }
         return clean
+    }
+
+    /// Some scroll views use an index of short, evenly spaced marks instead
+    /// of a thumb. Require an isolated strip, identical solid rectangles and
+    /// a separate active shade. Never trim the width of the selection.
+    private static func indexGutter(in pixels: Pixels) -> Range<Int>? {
+        let width = min(96, pixels.image.width / 8)
+        let background = pixels.row(0)
+        guard background[pixels.alpha] == 255 else { return nil }
+        var columns: Range<Int>?, marks = IndexSet(), colors = Set<UInt32>()
+        for y in 0..<pixels.image.height {
+            let row = pixels.row(y)
+            guard memcmp(row, background, 4) == 0 else { return nil }
+            let end = columns.map { $0.upperBound + 4 } ?? width
+            guard let left = (1..<end).first(where: { memcmp(row + $0 * 4, background, 4) != 0 }) else { continue }
+            let color = row + left * 4
+            guard left >= 4, color[pixels.alpha] == 255 else { return nil }
+            var right = left + 1
+            while right < end && memcmp(color, row + right * 4, 4) == 0 { right += 1 }
+            let range = left..<right
+            guard (4...32).contains(range.count), right + 4 <= end, columns == nil || columns == range,
+                  (right..<end).allSatisfy({ memcmp(row + $0 * 4, background, 4) == 0 }) else { return nil }
+            colors.insert(UnsafeRawPointer(color).loadUnaligned(as: UInt32.self))
+            guard colors.count <= 3 else { return nil }
+            columns = range
+            marks.insert(y)
+        }
+        let runs = Array(marks.rangeView)
+        guard let columns, colors.count >= 2, runs.count >= 6 else { return nil }
+        let thickness = runs[0].count, spacing = runs[1].lowerBound - runs[0].lowerBound
+        guard thickness < columns.count, spacing >= 2 * thickness,
+              runs.enumerated().allSatisfy({ i, run in
+                  run.count == thickness && run.lowerBound == runs[0].lowerBound + i * spacing
+              }) else { return nil }
+        return columns
     }
 
     private static func scrollbarGutter(in pixels: Pixels) -> Range<Int>? {
@@ -236,30 +274,24 @@ final class LongCaptureMotionEvidence {
         let shift: Int
         let top: Int
         let bottom: Int
+        var repaint: IndexSet?
     }
 
-    func viewportMotion(edges: (top: Int, bottom: Int)?) -> ViewportMotion? {
+    func viewportMotion(edges: (top: Int, bottom: Int)?, tracking: Bool) -> ViewportMotion? {
         let h = previous.height, w = previous.width
         guard h >= 128, w >= 32, let (a, b) = pixels(previous, current) else { return nil }
         defer { withExtendedLifetime((a, b)) {} }
         let (u, v) = fingerprints(a, b)
         if edges == nil && u == v { return nil }
 
-        func uniqueRows(_ values: [Int]) -> [Int: Int] {
-            var rows: [Int: Int] = [:]
-            for (y, value) in values.enumerated() {
-                rows[value] = rows[value] == nil ? y : -1
-            }
-            return rows
-        }
-        let left = uniqueRows(u), right = uniqueRows(v)
+        let left = Self.uniqueRows(u), right = Self.uniqueRows(v)
         var votes: [Int: Int] = [:]
         for (key, i) in left where i >= 0 {
             if let j = right[key], j >= 0 { votes[i - j, default: 0] += 1 }
         }
         // Repeated toolbars and message labels can vote for a second shift.
         // Count only explanations that survive the full interior comparison.
-        let candidates = votes.filter { $0.value >= 16 && ($0.key != 0 || edges != nil) }
+        let candidates = votes.filter { $0.value >= 16 && ($0.key != 0 || tracking || edges != nil) }
         guard candidates.count <= 8 else { return nil }
         var verified: ViewportMotion?
         for shift in candidates.keys {
@@ -267,61 +299,169 @@ final class LongCaptureMotionEvidence {
             guard verified == nil else { return nil }
             verified = motion
         }
+        // Consecutive messages can share every individual text row. Once
+        // the chrome is known, the full ordered body can still have exactly
+        // one valid alignment. Never infer new insets from repeated content.
+        if verified == nil, let edges, edges.top + edges.bottom < h {
+            let rows = edges.top..<(h - edges.bottom)
+            if let shift = Self.exactShift(a, b, previous: Array(u[rows]), current: Array(v[rows]),
+                                           firstRow: rows.lowerBound) {
+                return ViewportMotion(shift: shift, top: edges.top, bottom: edges.bottom)
+            }
+        }
         return verified
 
         func verify(_ shift: Int) -> ViewportMotion? {
             let startA = max(0, shift), startB = max(0, -shift)
             let overlap = h - abs(shift)
-            let limit = min(320, h / 4, overlap / 3)
-            var top = 0, bottom = 0
-            for y in 0..<overlap where u[startA + y] != v[startB + y] {
-                if y < limit { top = y + 1 }
-                else if y >= overlap - limit { bottom = max(bottom, overlap - y) }
-                else { return nil }
+            let knownTop = edges?.top ?? 0, knownBottom = edges?.bottom ?? 0
+            func differs(_ y: Int) -> Bool { u[startA + y] != v[startB + y] }
+
+            // Zero and nonzero displacements compete on exactly the same
+            // landmarks. Only unique rows vote. Repeated text can corroborate
+            // the displacement across the rest of the body.
+            func verifyBody(top: Int, bottom: Int) -> ViewportMotion? {
+                let end = overlap - bottom
+                guard end - top >= max(64, h / 8) else { return nil }
+                let rows = top..<end
+                var changed = IndexSet(), landmarks = 0
+                var transitions = [Int](repeating: 0, count: 4)
+                for y in rows {
+                    if differs(y) {
+                        changed.insert(y)
+                        if changed.count > rows.count / 4 { return nil }
+                        continue
+                    }
+                    let key = u[startA + y]
+                    if left[key] == startA + y && right[key] == startB + y { landmarks += 1 }
+                    if y > top, key != u[startA + y - 1], !differs(y - 1) {
+                        transitions[(y - top) * 4 / rows.count] += 1
+                    }
+                    guard memcmp(a.row(startA + y), b.row(startB + y), w * 4) == 0 else { return nil }
+                }
+                guard landmarks >= 16 else { return nil }
+                if changed.isEmpty {
+                    // Plain translations still use the document's usual seam checks.
+                    guard edges != nil || top + bottom > 0 else { return nil }
+                    return ViewportMotion(shift: shift, top: top, bottom: bottom)
+                }
+                let supported = transitions.filter { $0 >= 4 }.count
+                guard supported >= (tracking ? 2 : 3),
+                      Self.alignedRepaint(a, b, shift: shift, rows: rows, changed: changed) else { return nil }
+                changed.shift(startingAt: 0, by: startB)
+                return ViewportMotion(shift: shift, top: top, bottom: bottom, repaint: changed)
             }
 
-            // A few altered glyphs or an isolated patch near the seam are not
-            // evidence of a viewport overlay. Require a broad edge effect. Leave
-            // truly fixed, opaque toolbars to the ordinary fixed-footer matcher.
-            func shadedEdge(_ depth: Int, atTop: Bool) -> Bool {
-                let known = atTop ? edges?.top : edges?.bottom
-                if depth <= (known ?? 0) { return true }
-                // An unrelated line inside the document must not extend
-                // the edge mask across a clean stretch of matching pixels.
-                let outer = known ?? 0
-                var clean = 0
-                for i in outer..<depth {
+            if let motion = verifyBody(top: knownTop, bottom: knownBottom) { return motion }
+            guard shift != 0 || edges != nil else { return nil }
+            let limit = min(320, h / 4, overlap / 3)
+            // A control and an edge shadow can appear in the same frame.
+            // Grow a mask only for a broad effect connected to that edge.
+            // A clean run separates interior changes from the shadow.
+            func edgeDepth(_ known: Int, atTop: Bool) -> Int {
+                guard known < limit else { return known }
+                var depth = known, clean = 0, broad = false
+                for i in known..<limit {
                     let y = atTop ? i : overlap - 1 - i
-                    clean = u[startA + y] == v[startB + y] ? clean + 1 : 0
-                    if clean >= 16 { return false }
-                }
-                let band = atTop ? u.prefix(depth) : u.suffix(depth)
-                let other = atTop ? v.prefix(depth) : v.suffix(depth)
-                if band.elementsEqual(other), Set(band).count == 1 { return false }
-                for i in 0..<depth {
-                    let y = atTop ? i : overlap - 1 - i
-                    if u[startA + y] == v[startB + y] { continue }
+                    if !differs(y) {
+                        clean += 1
+                        if clean >= 16 { break }
+                        continue
+                    }
+                    depth = i + 1
+                    clean = 0
+                    if broad { continue }
                     let first = a.row(startA + y), second = b.row(startB + y)
-                    var changed = 0
+                    var count = 0
                     for x in 0..<w where memcmp(first + x * 4, second + x * 4, 4) != 0 {
-                        changed += 1
-                        if changed >= max(16, w / 16) { return true }
+                        count += 1
+                        if count >= max(16, w / 16) { broad = true; break }
                     }
                 }
-                return false
+                guard broad else { return known }
+                let band = atTop ? u.prefix(depth) : u.suffix(depth)
+                let other = atTop ? v.prefix(depth) : v.suffix(depth)
+                if band.elementsEqual(other), Set(band).count == 1 { return known }
+                return depth
             }
-            guard edges != nil || top + bottom > 0,
-                  shadedEdge(top, atTop: true), shadedEdge(bottom, atTop: false),
-                  overlap - top - bottom >= max(64, h / 8) else { return nil }
-            var landmarks = 0
-            for y in top..<(overlap - bottom) {
-                let key = u[startA + y]
-                if left[key] == startA + y && right[key] == startB + y { landmarks += 1 }
-                guard memcmp(a.row(startA + y), b.row(startB + y), w * 4) == 0 else { return nil }
-            }
-            guard landmarks >= 16 else { return nil }
-            return ViewportMotion(shift: shift, top: top, bottom: bottom)
+            let top = edgeDepth(knownTop, atTop: true), bottom = edgeDepth(knownBottom, atTop: false)
+            guard top > knownTop || bottom > knownBottom else { return nil }
+            return verifyBody(top: top, bottom: bottom)
         }
+    }
+
+    private static func uniqueRows(_ values: [Int]) -> [Int: Int] {
+        var rows: [Int: Int] = [:]
+        for (y, value) in values.enumerated() {
+            rows[value] = rows[value] == nil ? y : -1
+        }
+        return rows
+    }
+
+    /// A local repaint is evidence about the appearance of an already
+    /// observed position. It cannot authorize any new rows by itself.
+    private static func alignedRepaint(_ a: Pixels, _ b: Pixels, shift: Int,
+                                       rows: Range<Int>, changed: IndexSet) -> Bool {
+        let width = a.image.width
+        let originA = max(0, shift), originB = max(0, -shift)
+        // The overlap can clip a control at either edge. No rows outside
+        // this interval participate in the restoration.
+        var first = width, last = -1
+        var maxDelta = 0, pixelCount = 0
+        for y in changed {
+            let p = a.row(originA + y), q = b.row(originB + y)
+            var changedInRow = 0
+            for x in 0..<width {
+                let i = x * 4
+                if memcmp(p + i, q + i, 4) == 0 { continue }
+                guard p[i + a.alpha] == q[i + a.alpha] else { return false }
+                first = min(first, x)
+                last = max(last, x)
+                changedInRow += 1
+                if maxDelta <= 1 {
+                    for c in i..<(i + 4) { maxDelta = max(maxDelta, abs(Int(p[c]) - Int(q[c]))) }
+                }
+            }
+            // A new full line or panel is not an isolated control.
+            pixelCount += changedInRow
+            guard changedInRow * 2 < width, pixelCount <= rows.count * width / 32 else { return false }
+        }
+        guard maxDelta > 1, first <= last else { return false }
+
+        // A small, independently scrolling pane can have a stationary border
+        // on all four sides. Reject a second translation inside the patch.
+        let columns = first..<(last + 1)
+        guard let low = changed.first, let high = changed.last else { return false }
+        let left = uniqueRows(rowHashes(a, columns: columns, rows: (originA + low)..<(originA + high + 1)))
+        let right = uniqueRows(rowHashes(b, columns: columns, rows: (originB + low)..<(originB + high + 1)))
+        var shifts: [Int: Int] = [:]
+        for (key, i) in left where i >= 0 {
+            guard let j = right[key], j >= 0, i != j else { continue }
+            shifts[i - j, default: 0] += 1
+            if shifts[i - j] == 16 { return false }
+        }
+        return true
+    }
+
+    /// Keep the original observation for the proven overlap. Only strip
+    /// pixels outside it can extend the document. Preserve native format.
+    func restoringOverlap(_ motion: ViewportMotion) -> CGImage? {
+        guard let repaint = motion.repaint else { return current }
+        guard let (a, b) = pixels(previous, current), let space = current.colorSpace else { return nil }
+        defer { withExtendedLifetime((a, b)) {} }
+        let stride = current.width * 4
+        var data = Data(count: stride * current.height)
+        data.withUnsafeMutableBytes { bytes in
+            guard let base = bytes.baseAddress else { return }
+            for y in 0..<current.height {
+                let source = repaint.contains(y) ? a.row(y + motion.shift) : b.row(y)
+                memcpy(base.advanced(by: y * stride), source, stride)
+            }
+        }
+        guard let provider = CGDataProvider(data: data as CFData) else { return nil }
+        return CGImage(width: current.width, height: current.height, bitsPerComponent: 8, bitsPerPixel: 32,
+                       bytesPerRow: stride, space: space, bitmapInfo: current.bitmapInfo,
+                       provider: provider, decode: nil, shouldInterpolate: false, intent: current.renderingIntent)
     }
 
     var hasWidespreadChange: Bool {
@@ -347,23 +487,28 @@ final class LongCaptureMotionEvidence {
         let height = previous.height
         guard height >= 128, previous.width >= 32, let (a, b) = pixels(previous, current) else { return nil }
         defer { withExtendedLifetime((a, b)) {} }
-        let minimum = max(64, (height + 7) / 8)
-        let width = previous.width
         let (u, v) = fingerprints(a, b)
+        return Self.exactShift(a, b, previous: u, current: v, firstRow: 0)
+    }
+
+    private static func exactShift(_ a: Pixels, _ b: Pixels, previous u: [Int],
+                                   current v: [Int], firstRow: Int) -> Int? {
+        let height = u.count, width = a.image.width
+        let minimum = max(64, (height + 7) / 8)
         let down = Self.suffixMatches(u, v, minimumOverlap: minimum)
         let up = Self.suffixMatches(v, u, minimumOverlap: minimum)
         guard down.count + up.count == 1, let motion = down.first ?? up.first,
               motion.detailed, motion.shift > 0 else { return nil }
-        let offsetA = down.isEmpty ? 0 : motion.shift
-        let offsetB = up.isEmpty ? 0 : motion.shift
+        let offsetA = firstRow + (down.isEmpty ? 0 : motion.shift)
+        let offsetB = firstRow + (up.isEmpty ? 0 : motion.shift)
         for row in 0..<(height - motion.shift) {
             if memcmp(a.row(offsetA + row), b.row(offsetB + row), width * 4) != 0 { return nil }
         }
         return offsetA - offsetB
     }
 
-    private static func rowHashes(_ pixels: Pixels, columns: Range<Int>) -> [Int] {
-        (0..<pixels.image.height).map { y in
+    private static func rowHashes(_ pixels: Pixels, columns: Range<Int>, rows: Range<Int>? = nil) -> [Int] {
+        (rows ?? 0..<pixels.image.height).map { y in
             var hash = Hasher()
             hash.combine(bytes: UnsafeRawBufferPointer(start: pixels.row(y) + columns.lowerBound * 4,
                                                        count: columns.count * 4))

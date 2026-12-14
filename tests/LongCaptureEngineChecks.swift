@@ -223,6 +223,195 @@ struct LongCaptureEngineChecks {
         _ = feed(disconnected, shaded(478), 3)
         incomplete(disconnected, "returning from a real gap cannot silently lose the excursion")
 
+        // Reproduce the two failed Finish attempts from build 107 with
+        // generated content. Only the action buttons change, never the page.
+        let page = chatPage()
+        let chat = LongCaptureFrameAccumulator()
+        for i in 0...46 {
+            _ = feed(chat, viewport(page, offset: 1162 * i / 46), i)
+        }
+        let last = viewport(page, offset: 1162)
+        let controls = buttons(last, y: 54)
+        for (i, frame) in [controls, last, controls, controls].enumerated() {
+            let p = feed(chat, frame, 47 + i)
+            check(p == nil || (p?.warning == nil && p?.appendedPixelHeight == 1901 && p?.acceptedFrameCount == 47),
+                  "appearance, disappearance and repeated Finish preserve the recorded position (\(i))")
+        }
+        exact(chat, page, "1170x739 selection exports the complete 1901px page with no transient controls")
+
+        // Continue from the committed pixels, including at the upper edge
+        // and inside the captured range, not just the lower frontier.
+        for path in [[0, 120], [240, 120], [0, 240, 120]] {
+            let view = LongCaptureFrameAccumulator()
+            for (i, offset) in path.enumerated() { _ = feed(view, document(offset: offset), i) }
+            for span in [128, 129, 234] {
+                let row = buttons(document(offset: 120), y: 200, span: span)
+                let result = feed(view, row, path.count + span)
+                check(result?.warning == nil && result?.appendedPixelHeight == 480 + path.max()! - path.min()!,
+                      "a toolbar spanning \(span)px does not move position \(path)")
+            }
+            exact(view, document(offset: path.min()!, height: 480 + path.max()! - path.min()!),
+                  "a stationary control at \(path) preserves all original pixels")
+            _ = feed(view, document(offset: 121), 250)
+            _ = feed(view, document(offset: 300), 251)
+            exact(view, document(offset: path.min()!, height: 480 + 300 - path.min()!),
+                  "a 1px scroll and subsequent extension after the controls disappear at \(path)")
+        }
+        let moving = LongCaptureFrameAccumulator()
+        _ = feed(moving, document(offset: 0), 0)
+        _ = feed(moving, document(offset: 100), 1)
+        _ = feed(moving, buttons(document(offset: 101), y: 75), 2)
+        exact(moving, document(offset: 0, height: 581),
+              "a newly drawn control cannot hide the last 1px of real movement")
+        let upMoving = LongCaptureFrameAccumulator()
+        _ = feed(upMoving, document(offset: 220), 0)
+        _ = feed(upMoving, document(offset: 100), 1)
+        _ = feed(upMoving, buttons(document(offset: 0), y: 237), 2)
+        exact(upMoving, document(offset: 0, height: 700),
+              "a control appearing during upward motion does not replace the clean overlap")
+        let edgeButtons = LongCaptureFrameAccumulator()
+        _ = feed(edgeButtons, shaded(0), 0)
+        _ = feed(edgeButtons, shaded(120), 1)
+        _ = feed(edgeButtons, buttons(shaded(120), y: 190), 2)
+        exact(edgeButtons, shaded(0, height: 600), "body redraw between translucent edges stays connected")
+
+        // Sparse chat rows. The columns occupied by controls have no
+        // landmarks in the middle half, but other columns move in sync.
+        let sparseChat = LongCaptureFrameAccumulator()
+        _ = feed(sparseChat, sparseChatView(offset: 300), 0)
+        _ = feed(sparseChat, sparseChatView(offset: 180), 1)
+        _ = feed(sparseChat, buttons(sparseChatView(offset: 0), y: 320), 2)
+        exact(sparseChat, sparseChatView(offset: 0, height: 1039),
+              "separated controls over empty columns do not veto strong scrolling landmarks")
+        let floating = LongCaptureFrameAccumulator()
+        _ = feed(floating, document(offset: 0), 0)
+        _ = feed(floating, document(offset: 120), 1)
+        _ = feed(floating, buttons(buttons(document(offset: 120), y: 32), y: 350), 2)
+        exact(floating, document(offset: 0, height: 600), "two separated redraws do not erase clean rows between them")
+
+        // A hover control can be visible when a new strip first enters,
+        // disappear while in the overlap, then return from offscreen.
+        for edges in [false, true] {
+            func view(_ offset: Int, height: Int = 480) -> CGImage {
+                edges ? shaded(offset, height: height) : document(offset: offset, height: height)
+            }
+            let returning = LongCaptureFrameAccumulator(limits: .init(residentDocumentBytes: 0))
+            _ = feed(returning, view(600), 0)
+            _ = feed(returning, buttons(view(480), y: 50), 1)
+            for (index, offset) in [360, 240, 120, 0, 120, 240, 360, 480].enumerated() {
+                let p = feed(returning, view(offset), index + 2)
+                check(p?.warning == nil, "recognized button state on revisit at \(offset), edges=\(edges)")
+            }
+            exact(returning, buttons(view(0, height: 1080), y: 530),
+                  "return through a known repaint preserves first capture, edges=\(edges)")
+        }
+        // The action labels of consecutive messages may all repeat. Their
+        // order and spacing can identify the position when no single row can.
+        let labels = LongCaptureFrameAccumulator()
+        for (index, offset) in [420, 300, 180, 60, 140, 300].enumerated() {
+            _ = feed(labels, repeatedRows(offset), index)
+        }
+        exact(labels, repeatedRows(60, height: 840),
+              "a unique ordered sequence of repeated rows moves under a known shadow")
+        let patterned = LongCaptureFrameAccumulator()
+        for (index, offset) in [420, 300, 180, 60].enumerated() {
+            _ = feed(patterned, repeatedRows(offset, periodic: true), index)
+        }
+        incomplete(patterned, "truly periodic rows under a shadow remain ambiguous")
+
+        let blankWithButtons = LongCaptureFrameAccumulator()
+        func withMargin(_ start: Int, height: Int = 480) -> CGImage {
+            var bytes = Array(document(offset: start, height: height).dataProvider!.data! as Data)
+            for i in 0..<(max(0, 32 - start) * 480 * 4) { bytes[i] = 255 }
+            return image(bytes, width: 480, height: height)
+        }
+        _ = feed(blankWithButtons, withMargin(152), 0)
+        _ = feed(blankWithButtons, withMargin(32), 1)
+        _ = feed(blankWithButtons, withMargin(0), 2)
+        _ = blankWithButtons.process(frame: .init(image: buttons(withMargin(0), y: 136), timestamp: 1),
+                                     settled: true)
+        exact(blankWithButtons, withMargin(0, height: 632),
+              "the settled margin survives a concurrent toolbar repaint")
+
+        let obscured = LongCaptureFrameAccumulator()
+        for (i, pos) in [860, 740, 620, 500, 380, 260, 140, 20].enumerated() {
+            _ = feed(obscured, shaded(pos), i)
+        }
+        _ = feed(obscured, buttons(shaded(220), y: 372), 9)
+        incomplete(obscured, "unseen rows on a revisit cannot silently change the record")
+        _ = feed(obscured, buttons(shaded(220), y: 372), 10)
+        incomplete(obscured, "a duplicate obscured position remains unconfirmed")
+        _ = feed(obscured, buttons(shaded(420), y: 172), 11)
+        _ = feed(obscured, shaded(620), 12)
+        exact(obscured, shaded(20, height: 1320),
+              "a transient occlusion on return clears only after the full body matches recorded pixels")
+
+        let firstHover = LongCaptureFrameAccumulator()
+        _ = feed(firstHover, document(offset: 180), 0)
+        _ = feed(firstHover, buttons(document(offset: 120), y: 210), 1)
+        exact(firstHover, document(offset: 120, height: 540),
+              "motion and a hover repaint can start in the same observation")
+
+        let starting = LongCaptureFrameAccumulator()
+        _ = feed(starting, shaded(120), 0)
+        _ = feed(starting, buttons(shaded(0), y: 236), 1)
+        exact(starting, shaded(0, height: 600), "initial motion can reveal chrome and repaint controls together")
+
+        let commonText = LongCaptureFrameAccumulator()
+        _ = feed(commonText, repeatedRows(500), 0)
+        _ = feed(commonText, repeatedRows(420), 1)
+        _ = feed(commonText, buttons(repeatedRows(245), y: 267), 2)
+        exact(commonText, repeatedRows(245, height: 735),
+              "identical labels plus a few unique rows anchor a repaint under a footer")
+
+        let clipped = LongCaptureFrameAccumulator()
+        _ = feed(clipped, shaded(200), 0)
+        _ = feed(clipped, shaded(120), 1)
+        _ = feed(clipped, buttons(shaded(0), y: 132), 2)
+        exact(clipped, shaded(0, height: 680), "a control clipped by the old viewport does not break the interior cut")
+
+        let marks = LongCaptureFrameAccumulator()
+        for (index, position) in [800, 798, 786, 696, 584, 472, 360, 480, 610, 720].enumerated() {
+            _ = feed(marks, indexedView(offset: position, active: index % 10), index)
+        }
+        exact(marks, indexedView(offset: 360, height: 920),
+              "a fixed navigation index and a translucent footer do not repeat or shift content")
+        let malformed = indexedView(offset: 0, active: 1, extra: true)
+        check(LongCaptureFrameDeduplicator.samePixels(malformed,
+              LongCaptureMotionEvidence.removingScrollbar(from: malformed, maximumBytes: 2_000_000)),
+              "marks beside real content are never cleared as an isolated index")
+
+        let atFarEdge = LongCaptureFrameAccumulator()
+        _ = feed(atFarEdge, document(offset: 220), 0)
+        _ = feed(atFarEdge, document(offset: 100), 1)
+        _ = feed(atFarEdge, buttons(document(offset: 0), y: 450), 2)
+        exact(atFarEdge, document(offset: 0, height: 700),
+              "a clipped control at the far end cannot veto an upward seam")
+        let innerControls = buttons(document(offset: 120), y: 220)
+        check(LongCaptureFrameDeduplicator.samePosition(document(offset: 120), innerControls)
+              && !LongCaptureFrameDeduplicator.samePosition(document(offset: 121), innerControls),
+              "a flashing control in the middle can settle but cannot mask a one-pixel scroll")
+
+        let clippedPane = LongCaptureFrameAccumulator()
+        _ = feed(clippedPane, document(offset: 0), 0)
+        _ = feed(clippedPane, document(offset: 120), 1)
+        var movingPatch = Array(document(offset: 120).dataProvider!.data! as Data)
+        for y in 128..<208 {
+            let start = (y * 480 + 100) * 4
+            let next = start + 12 * 480 * 4
+            movingPatch.replaceSubrange(start..<(start + 320), with: movingPatch[next..<(next + 320)])
+        }
+        _ = feed(clippedPane, image(movingPatch, width: 480, height: 480), 2)
+        incomplete(clippedPane, "a clipped independent scroll cannot pose as a toolbar after prior motion")
+
+        let excursion = LongCaptureFrameAccumulator()
+        _ = feed(excursion, document(offset: 0), 0)
+        _ = feed(excursion, document(offset: 120), 1)
+        _ = feed(excursion, buttons(document(offset: 1200), y: 54), 2)
+        incomplete(excursion, "controls cannot disguise a different screen")
+        _ = feed(excursion, buttons(document(offset: 120), y: 54), 3)
+        incomplete(excursion, "a redraw at a known position cannot erase an earlier gap")
+
         let stableFooter = LongCaptureFrameAccumulator()
         for (index, offset) in [0, 120, 240, 360].enumerated() {
             _ = feed(stableFooter, document(offset: offset, footer: 20), index)
@@ -302,6 +491,89 @@ struct LongCaptureEngineChecks {
             }
         }
         return image(pixels, width: width, height: height)
+    }
+
+    static func sparseChatView(offset: Int, height: Int = 739) -> CGImage {
+        let width = 1170
+        var bytes = [UInt8](repeating: 255, count: width * height * 4)
+        for y in 0..<height {
+            let world = y + offset
+            let start = (290..<630).contains(world) ? 700 : 0
+            for x in start..<width {
+                let v = value(x: x, y: world)
+                let i = (y * width + x) * 4
+                bytes[i] = v; bytes[i + 1] = v; bytes[i + 2] = v
+            }
+        }
+        return image(bytes, width: width, height: height)
+    }
+
+    static func chatPage() -> CGImage {
+        let w = 1170, h = 1901
+        var bytes = [UInt8](repeating: 255, count: w * h * 4)
+        for y in 0..<h {
+            for x in 0..<w {
+                var z = UInt32(y * w + x) &* 0x9e3779b9
+                z ^= z >> 15
+                let shade: UInt8 = (54...83).contains(y - 1162) && (120...600).contains(x)
+                    ? 240 : UInt8(truncatingIfNeeded: z)
+                let i = (y * w + x) * 4
+                bytes[i] = shade; bytes[i + 1] = shade; bytes[i + 2] = shade
+            }
+        }
+        return image(bytes, width: w, height: h)
+    }
+
+    static func viewport(_ page: CGImage, offset: Int) -> CGImage {
+        LongCaptureImageSampling.copyPixels(of: page, in: CGRect(x: 0, y: offset, width: page.width, height: 739),
+                                            maximumBytes: 8 * 1024 * 1024)!
+    }
+
+    static func buttons(_ frame: CGImage, y: Int, span: Int = 234) -> CGImage {
+        var bytes = Array(frame.dataProvider!.data! as Data)
+        let x = frame.width > 600 ? 139 : 20
+        func mark(_ col: Int, _ row: Int) {
+            let i = (row * frame.width + col) * 4
+            bytes[i] = 127; bytes[i + 1] = 127; bytes[i + 2] = 127
+        }
+        for r in 0..<30 {
+            if r != 6 {
+                for i in 0..<22 where r != 5 || i != 21 { mark(x + i, y + r) }
+            }
+            if r >= 6 {
+                for i in 0..<22 { mark(x + span - 1 + i, y + r) }
+                for i in 0..<12 { mark(x + span + 117 + i, y + r) }
+            }
+        }
+        return image(bytes, width: frame.width, height: frame.height)
+    }
+
+    static func repeatedRows(_ offset: Int, height: Int = 480, periodic: Bool = false) -> CGImage {
+        var bytes = Array(shaded(offset, height: height).dataProvider!.data! as Data)
+        for y in 0..<height where y + offset < 640 {
+            let source = periodic ? (y + offset) % 20 : Int(value(x: 5, y: offset + y)) % 20
+            let alpha = max(0, 12 - y, 42 - (height - 1 - y))
+            for x in 0..<480 {
+                let i = (y * 480 + x) * 4
+                for c in 0..<3 { bytes[i + c] = UInt8(Int(value(x: x, y: source)) * (64 - alpha) / 64) }
+            }
+        }
+        return image(bytes, width: 480, height: height)
+    }
+
+    static func indexedView(offset: Int, height: Int = 480, active: Int? = nil, extra: Bool = false) -> CGImage {
+        var bytes = Array(shaded(offset, height: height).dataProvider!.data! as Data)
+        for y in 0..<height {
+            let dash = y / 20 - 4
+            let selected = active != nil && (0..<14).contains(dash) && y % 20 < 4
+            for x in 0..<60 {
+                let value: UInt8 = (selected && (12..<24).contains(x)) || (extra && x == 18 && y == 400)
+                    ? (dash == active ? 120 : 211) : 255
+                let i = (480 * y + x) * 4
+                for c in 0..<3 { bytes[i + c] = value }
+            }
+        }
+        return image(bytes, width: 480, height: height)
     }
 
     static func shaded(_ offset: Int, height: Int = 480, changeRow: Int? = nil, shadow: Int = 42) -> CGImage {
