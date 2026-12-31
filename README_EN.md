@@ -4,7 +4,7 @@
 
 A free-to-use, source-available native screenshot and annotation tool for macOS.
 
-[Download 1.3.35 (Build 104)](https://github.com/songpl-AI/LibreShot/releases/tag/v1.3.35) · [Release notes](docs/releases/1.3.35.md) · [Changelog](CHANGELOG.md)
+[Download 1.3.36 (Build 109)](https://github.com/songpl-AI/LibreShot/releases/tag/v1.3.36) · [Release notes](docs/releases/1.3.36.md) · [Changelog](CHANGELOG.md)
 
 ## Features
 
