@@ -9,6 +9,26 @@ import ImageIO
 import UniformTypeIdentifiers
 import OSLog
 
+enum CaptureExportError: LocalizedError {
+    case copyFailed
+    case savedButCopyFailed(URL)
+    case copiedButSaveFailed(Error)
+    case copyAndSaveFailed(Error)
+
+    var errorDescription: String? {
+        switch self {
+        case .copyFailed:
+            return "未能将截图写入剪贴板，请重试或保存图片。"
+        case .savedButCopyFailed(let url):
+            return "截图已保存到 \(url.path)，但未能写入剪贴板。"
+        case .copiedButSaveFailed(let error):
+            return "截图已复制，但保存失败。\n\(error.localizedDescription)"
+        case .copyAndSaveFailed(let error):
+            return "截图未能写入剪贴板，也未保存。\n\(error.localizedDescription)"
+        }
+    }
+}
+
 enum CaptureServiceError: LocalizedError {
     case noDisplay
     case permissionRequestPending
@@ -140,7 +160,9 @@ class CaptureService {
 
     init(settings: SettingsService = .shared, pasteboard: NSPasteboard = .general, exportRoundedCorners: Bool? = nil,
          directoryChooser: @escaping @MainActor (URL) -> URL? = { CaptureService.chooseSaveDirectory(suggested: $0) },
-         fileWriter: @escaping @Sendable (Data, URL) throws -> Void = { data, url in try data.write(to: url) }) {
+         fileWriter: @escaping @Sendable (Data, URL) throws -> Void = { data, url in
+             try data.write(to: url, options: .withoutOverwriting)
+         }) {
         self.settings = settings
         self.exportRoundedCorners = exportRoundedCorners
         self.pasteboard = pasteboard
@@ -169,7 +191,7 @@ class CaptureService {
     @MainActor
     func completeCapture(_ image: NSImage) async throws -> URL? {
         guard settings.autoSaveEnabled else {
-            copyToClipboard(image)
+            guard copyToClipboard(image) else { throw CaptureExportError.copyFailed }
             return nil
         }
         return try await copyAndSaveImageDirectly(image)
@@ -178,9 +200,18 @@ class CaptureService {
     @MainActor
     func copyAndSaveImageDirectly(_ image: NSImage) async throws -> URL {
         let encoded = pngData(from: image)
-        _ = writeToClipboard(image, pngData: encoded)
-        guard let encoded else { throw CaptureServiceError.imageConversionFailed }
-        return try await savePNGDataDirectly(encoded)
+        let copied = writeToClipboard(image, pngData: encoded)
+        let url: URL
+        do {
+            guard let encoded else { throw CaptureServiceError.imageConversionFailed }
+            url = try await savePNGDataDirectly(encoded)
+        } catch {
+            if !copied { throw CaptureExportError.copyAndSaveFailed(error) }
+            if error is CancellationError { throw error }
+            throw CaptureExportError.copiedButSaveFailed(error)
+        }
+        guard copied else { throw CaptureExportError.savedButCopyFailed(url) }
+        return url
     }
     
     func saveImageWithFallback(_ image: NSImage) async throws -> URL {
@@ -211,7 +242,7 @@ class CaptureService {
                 throw CaptureServiceError.imageConversionFailed
             }
             
-            try pngData.write(to: url)
+            try pngData.write(to: url, options: .atomic)
             return url
         }
     }
@@ -269,23 +300,40 @@ class CaptureService {
         formatter.dateFormat = "yyyy-MM-dd HH.mm.ss"
         let baseName = "Screenshot \(formatter.string(from: Date()))"
 
-        var url = directory.appendingPathComponent("\(baseName).png")
-        var counter = 2
-        while FileManager.default.fileExists(atPath: url.path) {
-            url = directory.appendingPathComponent("\(baseName) (\(counter)).png")
-            counter += 1
-        }
-
         let accessed = scoped && directory.startAccessingSecurityScopedResource()
-        defer {
-            if accessed {
-                directory.stopAccessingSecurityScopedResource()
-            }
-        }
+        defer { if accessed { directory.stopAccessingSecurityScopedResource() } }
 
-        try fileWriter(pngData, url)
-        outcome = "success"
-        return url
+        // Publish the complete PNG in the same directory. Even another process
+        // choosing the same second and suffix cannot overwrite an existing file.
+        let staging = directory.appendingPathComponent(".LibreShot-\(UUID().uuidString).png")
+        var removeStaging = true
+        defer { if removeStaging { try? FileManager.default.removeItem(at: staging) } }
+        do { try fileWriter(pngData, staging) }
+        catch CocoaError.fileWriteFileExists {
+            removeStaging = false
+            throw CocoaError(.fileWriteFileExists)
+        }
+        var counter = 1
+        while true {
+            let suffix = counter == 1 ? "" : " (\(counter))"
+            let url = directory.appendingPathComponent("\(baseName)\(suffix).png")
+            let status = renamex_np(staging.path, url.path, UInt32(RENAME_EXCL))
+            if status == 0 {
+                removeStaging = false
+            } else {
+                let code = errno
+                if code == EEXIST { counter += 1; continue }
+                // Some network volumes lack exclusive rename. Still require
+                // exclusive creation; never fall back to a replacing write.
+                guard code == ENOTSUP || code == EINVAL else {
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+                }
+                do { try pngData.write(to: url, options: .withoutOverwriting) }
+                catch CocoaError.fileWriteFileExists { counter += 1; continue }
+            }
+            outcome = "success"
+            return url
+        }
     }
 
     @discardableResult
@@ -296,7 +344,7 @@ class CaptureService {
         return writeToClipboard(image, pngData: pngData(from: image))
     }
 
-    private func writeToClipboard(_ image: NSImage, pngData: Data?) -> Bool {
+    func writeToClipboard(_ image: NSImage, pngData: Data?) -> Bool {
         let clipboardStart = diagnosticTrace.startTime()
         diagnosticTrace.event("event=clipboard-start pngBytes=\(pngData?.count ?? 0) logicalSize=\(image.size.width)x\(image.size.height)")
         defer { diagnosticTrace.event("event=clipboard-ended elapsedMs=\(diagnosticTrace.elapsed(since: clipboardStart))") }

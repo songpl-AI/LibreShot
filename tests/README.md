@@ -5,10 +5,12 @@
 | 命令 | 范围 |
 | --- | --- |
 | `make lint` | Git 改动中的空白错误、Swift / Bash / Python 语法、Xcode 工程及 plist 格式、沙盒声明、常用文档本地链接 |
-| `make check` | 上述检查及换包事务、导出像素、长截图引擎与向上连续滚动回归。使用临时文件与合成样本 |
+| `make check` | 上述检查及换包事务、导出像素、保存权限与并发写入、选区方向键、长截图引擎与向上连续滚动回归。使用临时文件与合成样本 |
 | `make list` | 从目录列出专项脚本。用 `bash tests/run-…-checks.sh` 运行选定项 |
 
 命令行编译共用 [compile-checks.sh](compile-checks.sh)，可传输出路径和独立 Swift 入口，设置 `LIBRESHOT_OPTIMIZE=1` 启用优化。需要签名、交互和实际屏幕的场景按[安装验收规范](../docs/operations/install-and-permissions.md)单独验证。历次结果见 [QA 记录](../docs/qa/)。
+
+保存回归用独立偏好设置、临时目录和专用剪贴板，模拟拒绝写入、磁盘满和取消授权。可单独运行 `bash tests/run-save-permission-checks.sh`。预览取消、失败后重试及关闭释放由 `bash tests/run-pinned-memory-checks.sh` 验证，该脚本会短暂显示测试窗口。
 
 ## 长截图
 

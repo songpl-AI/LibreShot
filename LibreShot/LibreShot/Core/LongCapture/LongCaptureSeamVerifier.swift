@@ -21,21 +21,23 @@ enum LongCaptureSeamVerifier {
 
     /// The detached prefix is tightly packed canonical RGBA. Fixed sidebars
     /// cannot establish that a newly exposed margin belongs to the document.
-    static func hasVisibleContent(_ prefix: CGImage, from start: Int, columns: [Int]) -> Bool {
-        guard let first = columns.first, start < prefix.height,
+    static func hasVisibleContent(_ prefix: CGImage, from start: Int, to end: Int? = nil,
+                                  columns: [Int], shaded: Bool = false) -> Bool {
+        let end = end ?? prefix.height
+        guard let first = columns.first, start >= 0, start < end, end <= prefix.height,
               let data = prefix.dataProvider?.data, let base = CFDataGetBytePtr(data) else { return false }
         defer { withExtendedLifetime(data) {} }
-        let startRow = base + start * prefix.bytesPerRow
-        var reference = startRow + first * 4
-        // A single outlier, including at the reference pixel itself, cannot
-        // distinguish a real page from a noisy rubber-band background.
-        if columns.count >= 3 {
-            let second = startRow + columns[1] * 4
-            if memcmp(second, startRow + columns[2] * 4, 4) == 0 { reference = second }
-        }
         var different = 0
-        for y in start..<prefix.height {
+        for y in start..<end {
             let row = base + y * prefix.bytesPerRow
+            // A translucent top shadow can shade each blank row differently.
+            // One noisy pixel, even the first, is not a reliable landmark.
+            let sample = shaded ? row : base + start * prefix.bytesPerRow
+            var reference = sample + first * 4
+            if columns.count >= 3 {
+                let second = sample + columns[1] * 4
+                if memcmp(second, sample + columns[2] * 4, 4) == 0 { reference = second }
+            }
             for x in columns where memcmp(row + x * 4, reference, 4) != 0 {
                 different += 1
                 if different >= 2 { return true }

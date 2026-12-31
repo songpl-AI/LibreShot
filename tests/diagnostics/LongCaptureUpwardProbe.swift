@@ -14,7 +14,8 @@ struct LongCaptureUpwardProbe {
     // Rows [-32, 0) are white. A 32px move into this part of a real page
     // looks exactly like pulling the first screen down over a white background.
     static func page(start: Int, height: Int = side, blank: Int = 32,
-                     dot: Bool = false, chrome: Bool = false, rightStart: Int? = nil) -> CGImage {
+                     dot: Bool = false, chrome: Bool = false, rightStart: Int? = nil,
+                     shadowTop: Int = 0, shadowBottom: Int = 0) -> CGImage {
         var pixels = [UInt8](repeating: 255, count: side * height * 4)
         for y in 0..<height {
             let fixed = chrome && (y < 28 || y >= height - 24)
@@ -26,7 +27,8 @@ struct LongCaptureUpwardProbe {
                 bits ^= bits >> 16; bits &*= 0x7feb352d; bits ^= bits >> 15
                 bits &*= 0x846ca68b; bits ^= bits >> 16
                 let i = (y * side + x) * 4
-                pixels[i] = UInt8(20 + bits % 210)
+                let shade = max(0, shadowTop - y, shadowBottom - (height - 1 - y))
+                pixels[i] = UInt8((20 + Int(bits % 210)) * (64 - shade) / 64)
                 pixels[i + 1] = pixels[i]
                 pixels[i + 2] = pixels[i]
             }
@@ -42,7 +44,7 @@ struct LongCaptureUpwardProbe {
         let first = page(start: 0), white = page(start: -32)
         let continued = page(start: -64, height: 544)
         let longMargin = [0, -80, -160, -240, -320, -380, -400].map { page(start: $0, blank: 380) }
-        let cases: [(String, [CGImage], Expected)] = [
+        var cases: [(String, [CGImage], Expected)] = [
             ("down", [white, first], .exact(page(start: -32, height: 512))),
             ("up-flat", [first, white, white], .pending(32)),
             ("up-dot-bounce", [first, page(start: -32, dot: true), first], .exact(first)),
@@ -67,6 +69,20 @@ struct LongCaptureUpwardProbe {
             ("no-landmark", [first, page(start: -320, blank: 480), page(start: -480, blank: 480)], .gap),
             ("independent-panes", [first, white, page(start: -80, rightStart: -112)], .gap)
         ]
+        for (name, bars, top, bottom) in [("fixed", true, 0, 0), ("bottom", false, 0, 42),
+                                           ("both", false, 12, 42)] {
+            func view(_ offset: Int, height: Int = side) -> CGImage {
+                page(start: offset, height: height, chrome: bars, shadowTop: top, shadowBottom: bottom)
+            }
+            cases += [
+                ("\(name)-pause", [0, -32, -32].map { view($0) }, .pending(32)),
+                ("\(name)-bounce", [0, -32, 0].map { view($0) }, .exact(view(0))),
+                ("\(name)-bounce-steps", [0, -2, -12, -32, -17, 0].map { view($0) }, .exact(view(0))),
+                ("\(name)-continue", [0, -32, -64].map { view($0) }, .exact(view(-64, height: 544))),
+                ("\(name)-reverse", [120, 0, -32, 0, 160].map { view($0) }, .exact(view(0, height: 640))),
+                ("\(name)-gap", [0, -32, -700].map { view($0) }, .gap)
+            ]
+        }
         let strict = CommandLine.arguments.contains("--require-continuity")
         var errors = 0
         for (name, frames, expected) in cases {

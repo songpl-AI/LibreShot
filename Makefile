@@ -3,6 +3,8 @@
 check: lint
 	python3 -B tests/LocalUpgradeChecks.py
 	bash tests/run-capture-export-pixel-checks.sh
+	bash tests/run-save-permission-checks.sh
+	bash tests/run-selection-move-checks.sh
 	bash tests/run-long-capture-engine-checks.sh
 	bash tests/diagnostics/run-upward-probe.sh --require-continuity
 

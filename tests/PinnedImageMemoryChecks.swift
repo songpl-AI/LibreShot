@@ -112,8 +112,7 @@ import ImageIO
             check(closed == 1, "repeated close is idempotent")
         }
 
-        // Closing a long-preview must release callbacks, but a selected save action
-        // still runs once after close. Copy callbacks similarly retain their old order.
+        // Keep the only copy of the result alive until the operation succeeds.
         var copied = 0
         let preview = PinnedImageWindowController(image: source, displayMode: .longCapturePreview,
                                                   onCopyAction: { copied += 1 })
@@ -121,16 +120,73 @@ import ImageIO
         check(copied == 1 && preview.window?.contentView == nil, "long-preview copy callback runs once and closes")
         preview.handleCopy()
         check(copied == 1, "closed preview cannot invoke a released copy callback")
+        var copyAttempts = 0
+        let retryCopy = PinnedImageWindowController(image: source, displayMode: .longCapturePreview,
+            onCopyAction: {
+                copyAttempts += 1
+                if copyAttempts == 1 { throw CaptureExportError.copyFailed }
+            })
+        retryCopy.handleCopy()
+        check(retryCopy.presentation.image === source && retryCopy.window?.contentView != nil,
+              "clipboard failure retains the original preview")
+        retryCopy.handleCopy()
+        check(copyAttempts == 2 && retryCopy.window?.contentView == nil, "copy retry succeeds and closes")
         for saveAs in [false, true] {
             var didClose = false
-            var savedAfterClose = false
+            var attempts = 0
+            let save: () async throws -> Void = {
+                attempts += 1
+                check(!didClose, "preview is still available while saving")
+                if attempts == 1 {
+                    if saveAs { throw CancellationError() }
+                    throw CocoaError(.fileWriteOutOfSpace)
+                }
+            }
             let preview = PinnedImageWindowController(image: source, displayMode: .longCapturePreview,
-                onSaveAction: { savedAfterClose = didClose }, onSaveAsAction: { savedAfterClose = didClose })
+                onSaveAction: save, onSaveAsAction: save)
             preview.onClose = { didClose = true }
-            if saveAs { preview.handleSaveAs() } else { preview.handleSave() }
-            check(didClose, "long-preview \(saveAs ? "save-as" : "save") closes before dispatching its action")
-            try await Task.sleep(for: .milliseconds(50))
-            check(savedAfterClose, "long-preview \(saveAs ? "save-as" : "save") retains the selected action through teardown")
+            let perform = saveAs ? preview.handleSaveAs : preview.handleSave
+            perform()
+            perform()
+            check(!didClose, "long-preview \(saveAs ? "save-as" : "save") waits for the result")
+            for _ in 0..<100 where preview.isSavingPin { try await Task.sleep(for: .milliseconds(5)) }
+            check(!didClose && attempts == 1 && preview.presentation.image === source && preview.pngDataForSave() != nil,
+                  "failure or cancellation retains the image and ignores duplicate clicks")
+            perform()
+            for _ in 0..<100 where preview.isSavingPin { try await Task.sleep(for: .milliseconds(5)) }
+            check(didClose && attempts == 2 && preview.pngDataForSave() == nil, "successful retry releases preview")
+        }
+        // The editor is also the retry surface when a selection overlay has
+        // already disappeared. Dispatch via the actual toolbar model.
+        for combined in [false, true] {
+            let editor = ImageEditorWindowController(image: source, settings: settings)
+            var attempts = 0
+            var closed = false
+            var original: Data?
+            editor.onClose = { closed = true }
+            editor.onAction = { image, action in
+                attempts += 1
+                let png = service.pngData(from: image)
+                if attempts == 1 {
+                    original = png
+                    if action == .saveAndCopy {
+                        throw CaptureExportError.copiedButSaveFailed(CocoaError(.fileWriteOutOfSpace))
+                    }
+                    throw CaptureExportError.copyFailed
+                }
+                check(png != nil && png == original, "editor retries with identical rendered pixels")
+            }
+            func perform() {
+                if combined { editor.model.confirmSaveAndCopy() } else { editor.model.confirmCopy() }
+            }
+            perform()
+            for _ in 0..<100 where attempts == 0 { try await Task.sleep(for: .milliseconds(5)) }
+            check(attempts == 1 && !closed && editor.editableImageSource() != nil,
+                  "failed editor export keeps the document, combined=\(combined)")
+            perform()
+            for _ in 0..<100 where !closed { try await Task.sleep(for: .milliseconds(5)) }
+            check(attempts == 2 && closed && editor.editableImageSource() == nil,
+                  "successful editor retry releases the document, combined=\(combined)")
         }
         // Asking the host for its contextual menu used to retain the rendered
         // SwiftUI subtree even when the window and its controller went away.

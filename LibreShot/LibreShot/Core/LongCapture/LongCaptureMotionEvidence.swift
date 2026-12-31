@@ -34,12 +34,16 @@ final class LongCaptureMotionEvidence {
     /// An AppKit-style scrollbar has a long neutral track and one thumb, in a
     /// narrow flat gutter. Its thumb moves by a different distance from the page.
     /// Remove only that gutter's chrome so it cannot veto motion or repeat at seams.
-    static func removingScrollbar(from image: CGImage, maximumBytes: Int) -> CGImage {
+    static func removingScrollbar(from image: CGImage, maximumBytes: Int,
+                                  fixedIndex: NavigationIndex? = nil) -> CGImage {
         guard image.width >= 128, image.height >= 96, image.bytesPerRow > 0,
               image.height <= maximumBytes / image.bytesPerRow,
               let pixels = Pixels(image), let space = image.colorSpace else { return image }
         defer { withExtendedLifetime(pixels.data) {} }
-        let gutters = [scrollbarGutter(in: pixels), indexGutter(in: pixels)].compactMap { $0 }
+        var gutters = [scrollbarGutter(in: pixels)].compactMap { $0 }
+        if let fixedIndex, indexGutter(in: pixels) == fixedIndex {
+            gutters.append(fixedIndex.columns)
+        }
         guard !gutters.isEmpty else { return image }
         let width = image.width, height = image.height
         let stride = image.bytesPerRow
@@ -61,10 +65,30 @@ final class LongCaptureMotionEvidence {
         return clean
     }
 
+    struct NavigationIndex: Equatable {
+        let columns: Range<Int>
+        let rows: IndexSet
+        let colors: Set<UInt32>
+
+        // A periodic list can look stationary after scrolling by whole rows.
+        // Require evidence inside the overlap that the marks did NOT travel
+        // with the body. The sign is immaterial for identical screen positions.
+        func conflictsWithTranslation(_ distance: Int, height: Int) -> Bool {
+            guard distance > 0, distance < height else { return false }
+            return (0..<(height - distance)).contains { rows.contains($0) != rows.contains($0 + distance) }
+        }
+    }
+
+    static func navigationIndex(in image: CGImage) -> NavigationIndex? {
+        guard image.width >= 128, image.height >= 96, let pixels = Pixels(image) else { return nil }
+        defer { withExtendedLifetime(pixels.data) {} }
+        return indexGutter(in: pixels)
+    }
+
     /// Some scroll views use an index of short, evenly spaced marks instead
     /// of a thumb. Require an isolated strip, identical solid rectangles and
     /// a separate active shade. Never trim the width of the selection.
-    private static func indexGutter(in pixels: Pixels) -> Range<Int>? {
+    private static func indexGutter(in pixels: Pixels) -> NavigationIndex? {
         let width = min(96, pixels.image.width / 8)
         let background = pixels.row(0)
         guard background[pixels.alpha] == 255 else { return nil }
@@ -93,7 +117,7 @@ final class LongCaptureMotionEvidence {
               runs.enumerated().allSatisfy({ i, run in
                   run.count == thickness && run.lowerBound == runs[0].lowerBound + i * spacing
               }) else { return nil }
-        return columns
+        return NavigationIndex(columns: columns, rows: marks, colors: colors)
     }
 
     private static func scrollbarGutter(in pixels: Pixels) -> Range<Int>? {

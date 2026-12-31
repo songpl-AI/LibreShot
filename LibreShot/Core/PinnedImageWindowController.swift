@@ -83,9 +83,9 @@ class PinnedImageWindowController: NSWindowController, NSWindowDelegate {
     private var editorSubscriptions = Set<AnyCancellable>()
     private var opacityRemainder: CGFloat = 0
     private let displayMode: DisplayMode
-    private var onCopyAction: (() -> Void)?
-    private var onSaveAction: (() -> Void)?
-    private var onSaveAsAction: (() -> Void)?
+    private var onCopyAction: (() throws -> Void)?
+    private var onSaveAction: (() async throws -> Void)?
+    private var onSaveAsAction: (() async throws -> Void)?
     private var exportService: CaptureService?
     private var didTearDown = false
     private var minimumZoomScale: CGFloat = 0.1
@@ -102,9 +102,9 @@ class PinnedImageWindowController: NSWindowController, NSWindowDelegate {
         document: PinnedImageDocument? = nil,
         settings: SettingsService = .shared,
         screen: NSScreen? = nil,
-        onCopyAction: (() -> Void)? = nil,
-        onSaveAction: (() -> Void)? = nil,
-        onSaveAsAction: (() -> Void)? = nil,
+        onCopyAction: (() throws -> Void)? = nil,
+        onSaveAction: (() async throws -> Void)? = nil,
+        onSaveAsAction: (() async throws -> Void)? = nil,
         onEditAction: (() -> Void)? = nil,
         exportService: CaptureService? = nil
     ) {
@@ -232,24 +232,32 @@ class PinnedImageWindowController: NSWindowController, NSWindowDelegate {
         switch settings.pinDoubleClickAction {
         case .close: close()
         case .copyAndClose:
-            if copyImageToClipboard() { close() }
+            handleCopy(closeAfterCopy: true)
         case .edit: beginEditing()
         }
     }
 
     func handleCopy() {
-        guard !didTearDown else { return }
-        if let onCopyAction {
-            onCopyAction()
-            if displayMode == .longCapturePreview { close() }
-            return
-        }
-        
-        _ = copyImageToClipboard()
+        handleCopy(closeAfterCopy: displayMode == .longCapturePreview)
     }
 
-    private func copyImageToClipboard() -> Bool {
-        currentExportService().copyToClipboard(imageForAction())
+    private func handleCopy(closeAfterCopy: Bool) {
+        guard !didTearDown, !isSavingPin else { return }
+        do {
+            if let onCopyAction {
+                try onCopyAction()
+            } else if !currentExportService().copyToClipboard(imageForAction()) {
+                throw CaptureExportError.copyFailed
+            }
+            if closeAfterCopy { close() }
+        } catch {
+            presentExportError(error)
+        }
+    }
+
+    private func presentExportError(_ error: Error) {
+        guard !didTearDown, let window, window.isVisible else { return }
+        NSAlert(error: error).beginSheetModal(for: window, completionHandler: nil)
     }
 
     /// The presentation and rendered edit already have their final outline.
@@ -266,49 +274,49 @@ class PinnedImageWindowController: NSWindowController, NSWindowDelegate {
     }
     
     func handleSave() {
-        guard !didTearDown else { return }
-        if let onSaveAction {
-            if displayMode == .longCapturePreview {
-                close()
-                DispatchQueue.main.async {
-                    onSaveAction()
+        performSave(onSaveAction)
+    }
+
+    func handleSaveAs() {
+        performSave(onSaveAsAction ?? onSaveAction)
+    }
+
+    private func performSave(_ action: (() async throws -> Void)?) {
+        guard !didTearDown, !isSavingPin else { return }
+        isSavingPin = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.isSavingPin = false }
+            do {
+                if let action {
+                    try await action()
+                } else {
+                    guard !self.didTearDown else { return }
+                    try await self.savePinWithPanel()
                 }
-            } else {
-                onSaveAction()
-            }
-            return
-        }
-        
-        let savePanel = NSSavePanel()
-        savePanel.allowedContentTypes = [.png]
-        savePanel.canCreateDirectories = true
-        savePanel.isExtensionHidden = false
-        savePanel.nameFieldStringValue = "PinnedImage.png"
-        
-        savePanel.begin { [weak self] response in
-            if response == .OK, let url = savePanel.url, let png = self?.pngDataForSave() {
-                try? png.write(to: url)
+                if self.displayMode == .longCapturePreview && !self.didTearDown { self.close() }
+            } catch is CancellationError {
+                // Keep the original image available for another attempt.
+            } catch {
+                self.presentExportError(error)
             }
         }
     }
 
-    func handleSaveAs() {
-        guard !didTearDown else { return }
-        if let onSaveAsAction {
-            if displayMode == .longCapturePreview {
-                close()
-                DispatchQueue.main.async {
-                    onSaveAsAction()
-                }
-            } else {
-                onSaveAsAction()
-            }
-            return
+    private func savePinWithPanel() async throws {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.png]
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+        panel.nameFieldStringValue = "PinnedImage.png"
+        guard await panel.begin() == .OK, let url = panel.url, !didTearDown else {
+            throw CancellationError()
         }
-        // 未提供回调时，退回到默认保存面板
-        handleSave()
+        guard let png = pngDataForSave() else { throw CaptureServiceError.imageConversionFailed }
+        try png.write(to: url, options: .atomic)
+        lastSavedURL = url
     }
-    
+
     static func initialWindowFrame(for imageSize: NSSize, displayMode: DisplayMode,
                                    sourceRect: CGRect?, visibleFrame: CGRect, screenFrames: [CGRect]) -> NSRect {
         if displayMode == .pinned, let sourceRect,

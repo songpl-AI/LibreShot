@@ -418,28 +418,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 image: image,
                 displayMode: .longCapturePreview,
                 onCopyAction: {
-                    CaptureService.shared.copyToClipboard(image)
+                    guard CaptureService.shared.copyToClipboard(image) else { throw CaptureExportError.copyFailed }
                 },
-                onSaveAction: { [weak self] in
-                    Task { [weak self] in
-                        do {
-                            guard let self else { return }
-                            _ = try await self.saveImage(image)
-                        } catch is CancellationError {
-                        } catch {
-                            await self?.handleCaptureError(error)
-                        }
-                    }
+                onSaveAction: {
+                    _ = try await CaptureService.shared.saveImageDirectly(image)
                 },
-                onSaveAsAction: { [weak self] in
-                    Task { [weak self] in
-                        do {
-                            _ = try await CaptureService.shared.saveImageWithFallback(image)
-                        } catch is CancellationError {
-                        } catch {
-                            await self?.handleCaptureError(error)
-                        }
-                    }
+                onSaveAsAction: {
+                    _ = try await CaptureService.shared.saveImageWithFallback(image)
                 },
                 onEditAction: { [weak self] in self?.showImageEditor(image, origin: .longCaptureDocument) }
             )
@@ -472,9 +457,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Keep OCR, image translation and pin on the frozen preview even when
         // no pixel effect is present. Direct region capture is an A/B path for
         // ordinary save/copy actions only.
-        let actionAllowsDirectRegion: Bool = [.copy, .save, .saveAs, .saveAndCopy].contains(action)
+        let isExportAction = [.copy, .save, .saveAs, .saveAndCopy].contains(action)
         let directRegionCapture = ProcessInfo.processInfo.environment["LIBRESHOT_DIRECT_REGION_CAPTURE"] == "1"
-            && actionAllowsDirectRegion
+            && isExportAction
             && !preserveExistingImage
         let needsCapture = directRegionCapture || source == nil
         // Keep the source only until the detached crop is ready. The task is
@@ -519,10 +504,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     return
                 }
                 SoundService.shared.playCaptureSound()
-                try await self?.handleImageAction(preparedImage.image, action: action,
-                                                  sourceRect: preparedImage.sourceRect,
-                                                  pinDocument: preparedImage.pinDocument,
-                                                  exportService: CaptureService(exportRoundedCorners: roundedCorners))
+                let exporter = CaptureService(exportRoundedCorners: roundedCorners)
+                do {
+                    try await self?.handleImageAction(preparedImage.image, action: action,
+                                                      sourceRect: preparedImage.sourceRect,
+                                                      pinDocument: preparedImage.pinDocument,
+                                                      exportService: exporter)
+                } catch {
+                    // The overlay has already closed. Retain the rendered selection
+                    // for retry, including after cancelling a destination panel.
+                    if isExportAction {
+                        self?.showImageEditor(preparedImage.image, exportService: exporter)
+                    }
+                    throw error
+                }
             } catch is CancellationError {
             } catch {
                 await self?.handleCaptureError(error)
@@ -608,14 +603,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     
     @MainActor
     private func showImageEditor(_ image: NSImage, on screen: NSScreen? = nil,
-                                 origin: ImageEditorImageOrigin = .generic) {
+                                 origin: ImageEditorImageOrigin = .generic,
+                                 exportService: CaptureService? = nil) {
         let editor = ImageEditorWindowController(image: image, screen: screen, origin: origin)
         editor.onAction = { [weak self, weak editor] image, action in
             guard let self else { return }
             let source = action == .pin ? editor?.editableImageSource() : nil
             let document = source.map { PinnedImageDocument(baseImage: $0.image, annotations: $0.annotations) }
             try await self.handleImageAction(image, action: action, preferredScreen: editor?.window?.screen,
-                                            pinDocument: action == .pin ? document : nil)
+                                            pinDocument: action == .pin ? document : nil, exportService: exportService)
         }
         editor.onClose = { [weak self, weak editor] in
             self?.imageEditors.removeAll { $0 === editor }
@@ -633,29 +629,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func handleImageAction(_ outputImage: NSImage, action: CaptureAction,
                                    sourceRect: CGRect? = nil, preferredScreen: NSScreen? = nil,
                                    pinDocument: PinnedImageDocument? = nil,
-                                   exportService: CaptureService = .shared) async throws {
+                                   exportService: CaptureService? = nil) async throws {
+        let exportService = exportService ?? .shared
         switch action {
         case .save:
             _ = try await exportService.saveImageDirectly(outputImage)
         case .saveAs:
             _ = try await exportService.saveImageWithFallback(outputImage)
         case .saveAndCopy:
-            do {
-                _ = try await exportService.copyAndSaveImageDirectly(outputImage)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                throw NSError(domain: "LibreShot.SaveAndCopy", code: 1,
-                              userInfo: [NSLocalizedDescriptionKey: "已复制，但保存失败。截图仍在剪贴板中。\n\(error.localizedDescription)"])
-            }
+            _ = try await exportService.copyAndSaveImageDirectly(outputImage)
         case .copy:
-            do {
-                _ = try await exportService.completeCapture(outputImage)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                showAlert(title: "已复制，但自动保存失败", message: "截图仍在剪贴板中，可粘贴使用。\n\(error.localizedDescription)")
-            }
+            _ = try await exportService.completeCapture(outputImage)
         case .pin:
             let pinnedWindow = PinnedImageWindowController(image: exportService.imageForPin(outputImage),
                                                           sourceRect: sourceRect, document: pinDocument, screen: preferredScreen)
@@ -690,8 +674,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 #endif
                 let controller = ImageTranslationWindowController(image: outputImage)
                 controller.onAction = { [weak self] image, action in
-                    if action == .copy { CaptureService.shared.copyToClipboard(image) }
-                    else { try await self?.handleImageAction(image, action: action) }
+                    if action == .copy {
+                        guard CaptureService.shared.copyToClipboard(image) else { throw CaptureExportError.copyFailed }
+                    } else {
+                        try await self?.handleImageAction(image, action: action)
+                    }
                 }
                 controller.onEdit = { [weak self] in self?.showImageEditor($0) }
                 controller.onClose = { [weak self, weak controller] in
@@ -705,11 +692,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 NSApp.activate(ignoringOtherApps: true)
             }
         }
-    }
-
-    /// Explicit Save always writes to the configured directory, independently of Auto Save.
-    private func saveImage(_ image: NSImage) async throws -> URL {
-        try await CaptureService.shared.saveImageDirectly(image)
     }
 
     @MainActor

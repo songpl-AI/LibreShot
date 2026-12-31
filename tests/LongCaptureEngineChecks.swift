@@ -370,6 +370,18 @@ struct LongCaptureEngineChecks {
         _ = feed(clipped, buttons(shaded(0), y: 132), 2)
         exact(clipped, shaded(0, height: 680), "a control clipped by the old viewport does not break the interior cut")
 
+        // A pattern that looks like the navigation index can be part of the page.
+        // Even identical marker positions on two frames can mean a periodic list.
+        for path in [[0, 0], [0, 48, 96], [0, 37, 94], [227, 109, 0, 109, 228]] {
+            let list = LongCaptureFrameAccumulator()
+            do { _ = try list.seed(image: statusList(path[0])) }
+            catch { check(false, "status list seed: \(error)") }
+            for (i, offset) in path.dropFirst().enumerated() {
+                _ = feed(list, statusList(offset), i + 1)
+            }
+            exact(list, statusList(0, height: 480 + path.max()!),
+                  "preserve all status marks that belong to the scrolling document \(path)")
+        }
         let marks = LongCaptureFrameAccumulator()
         for (index, position) in [800, 798, 786, 696, 584, 472, 360, 480, 610, 720].enumerated() {
             _ = feed(marks, indexedView(offset: position, active: index % 10), index)
@@ -556,6 +568,22 @@ struct LongCaptureEngineChecks {
             for x in 0..<480 {
                 let i = (y * 480 + x) * 4
                 for c in 0..<3 { bytes[i + c] = UInt8(Int(value(x: x, y: source)) * (64 - alpha) / 64) }
+            }
+        }
+        return image(bytes, width: 480, height: height)
+    }
+
+    static func statusList(_ offset: Int, height: Int = 480) -> CGImage {
+        var bytes = Array(document(offset: offset, height: height).dataProvider!.data! as Data)
+        for y in 0..<height {
+            let row = y + offset
+            for x in 0..<60 {
+                let i = (y * 480 + x) * 4
+                bytes[i] = 255; bytes[i + 1] = 255; bytes[i + 2] = 255
+                if (8..<20).contains(x), (10..<13).contains(row % 24) {
+                    bytes[i + (row / 24) % 2] = 0
+                    bytes[i + 2] = 0
+                }
             }
         }
         return image(bytes, width: 480, height: height)
