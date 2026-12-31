@@ -107,12 +107,21 @@ struct Issue17And18Checks {
         check(document.process(frame: frame(260))?.warning == nil, "upward revisit within captured content is tolerated")
         _ = document.process(frame: frame(420)); _ = document.process(frame: frame(500))
         check(try document.renderFinalImage().size.height == 1000, "resuming downward appends from the frontier, not the revisited frame")
-        check(document.process(frame: frame(20))?.warning != nil, "uncaptured content above the initial frame still reports an incomplete capture")
-        let gap = LongCaptureFrameAccumulator()
-        _ = gap.process(frame: frame(100))
-        check(gap.process(frame: frame(900))?.warning != nil, "a genuine forward overlap gap remains an error")
-        do { _ = try gap.renderFinalImage(); check(false, "a genuine gap cannot export silently") }
-        catch LongCaptureError.incompleteCapture { check(true, "a genuine gap cannot export silently") }
+        // A 600 px viewport at y=20 overlaps the last one at y=500 by 120 px.
+        // Bidirectional stitching should prepend 80 px to the document at y=100.
+        let upward = document.process(frame: frame(20))
+        check(upward?.warning == nil && upward?.appendedPixelHeight == 1080,
+              "a connected reversal extends the document above the initial frame")
+        let extended = try document.renderFinalImage().cgImage(forProposedRect: nil, context: nil, hints: nil)!
+        let reference = finder.cropping(to: CGRect(x: 20, y: 20, width: finder.width - 40, height: 1080))!
+        check(samePixels(extended, reference), "the new top rows and previous document are exported exactly once")
+        for (start, end) in [(100, 900), (900, 100)] {
+            let gap = LongCaptureFrameAccumulator()
+            _ = gap.process(frame: frame(start))
+            check(gap.process(frame: frame(end))?.warning != nil, "a genuine gap from \(start) to \(end) raises a warning")
+            do { _ = try gap.renderFinalImage(); check(false, "a genuine gap cannot export silently") }
+            catch LongCaptureError.incompleteCapture { check(true, "the gap from \(start) to \(end) blocks export") }
+        }
         if failures > 0 { exit(1) }
     }
 

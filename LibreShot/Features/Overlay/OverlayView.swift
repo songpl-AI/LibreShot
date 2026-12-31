@@ -80,10 +80,11 @@ struct OverlayView: View {
                                     context.stroke(haloPath, with: .color(.blue.opacity(annotation.type == .text ? 0.85 : 0.5)), lineWidth: annotation.type == .text ? 1.5 : 2)
                                 }
                                 if annotation.type.hasEndpointHandles {
+                                    let radius = annotation.endpointRadius
                                     for point in [annotation.startPoint, annotation.endPoint] {
-                                        let circle = Path(ellipseIn: CGRect(x: point.x - 4, y: point.y - 4, width: 8, height: 8))
+                                        let circle = Path(ellipseIn: CGRect(origin: point, size: .zero).insetBy(dx: -radius, dy: -radius))
                                         context.fill(circle, with: .color(.blue))
-                                        context.stroke(circle, with: .color(.white), lineWidth: 1.5)
+                                        context.stroke(circle, with: .color(.white), lineWidth: min(1.5, radius / 2))
                                     }
                                 }
 

@@ -167,13 +167,21 @@ struct AnnotationArrowGeometry {
 extension Annotation {
     enum Endpoint { case start, end }
 
+    var endpointRadius: CGFloat {
+        min(4, hypot(endPoint.x - startPoint.x, endPoint.y - startPoint.y) / 4)
+    }
+
     func endpoint(at point: CGPoint) -> Endpoint? {
         guard type.hasEndpointHandles else { return nil }
-        let start = hypot(point.x - startPoint.x, point.y - startPoint.y)
-        let end = hypot(point.x - endPoint.x, point.y - endPoint.y)
-        guard min(start, end) <= 8 else { return nil }
-        // The hit areas overlap on short segments. Prefer the closer handle.
-        return start <= end ? .start : .end
+        let dx = endPoint.x - startPoint.x, dy = endPoint.y - startPoint.y
+        let lengthSquared = dx * dx + dy * dy
+        guard lengthSquared > 0 else { return nil }
+        // Leave the middle third for moving short segments. Project along the
+        // stroke so the handles still have a generous target across the stroke.
+        let position = ((point.x - startPoint.x) * dx + (point.y - startPoint.y) * dy) / lengthSquared
+        if position < 1.0 / 3, hypot(point.x - startPoint.x, point.y - startPoint.y) <= 8 { return .start }
+        if position > 2.0 / 3, hypot(point.x - endPoint.x, point.y - endPoint.y) <= 8 { return .end }
+        return nil
     }
 
     // Points encode brush geometry; empty points retain rectangular effects.

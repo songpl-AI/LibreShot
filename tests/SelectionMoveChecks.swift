@@ -45,6 +45,49 @@ import SwiftUI
         keys.previewScale = 1
         precondition(keys.performEditorShortcut(arrow(123)) && keys.selectionRect.minX == 599)
         print("PASS: native pixel nudges, repeat, focus, editor, capture and bounds")
+        let fast: NSEvent.ModifierFlags = [.shift, .numericPad, .function]
+        for scale: CGFloat in [1, 2] {
+            let move = model()
+            move.updatePreviewImage(bitmap.makeImage(), scale: scale)
+            move.selectTool(.line)
+            let start = CGPoint(x: 150, y: 160)
+            move.handleDrawingDrag(from: start, to: CGPoint(x: 210, y: 160))
+            move.endDrawing()
+            let original = move.annotations[0]
+            // Styles persist beyond undo, so make a real edit on each display.
+            move.setLineWidth(original.lineWidth == 12 ? 11 : 12)
+            precondition(move.performEditorShortcut(arrow(124, flags: fast)), "Shift + right should move ten pixels")
+            precondition(move.selectionRect.minX == initial.minX + 10 / scale)
+            precondition(move.performEditorShortcut(arrow(124, repeating: true, flags: fast)))
+            precondition(move.performEditorShortcut(arrow(125, flags: fast)))
+            precondition(move.performEditorShortcut(arrow(123, flags: fast)))
+            precondition(move.performEditorShortcut(arrow(126, flags: fast)))
+            precondition(move.performEditorShortcut(arrow(124)))
+            precondition(move.selectionRect == initial.offsetBy(dx: 11 / scale, dy: 0))
+            move.undoLastAnnotation()
+            precondition(move.annotations.count == 1, "Undo must revert only the width edit")
+            precondition(move.annotations[0].startPoint == CGPoint(x: start.x + 11 / scale, y: start.y)
+                         && move.annotations[0].endPoint.x == original.endPoint.x + 11 / scale
+                         && move.annotations[0].lineWidth == original.lineWidth)
+            precondition(!move.performEditorShortcut(arrow(124, flags: fast), textResponder: true))
+            for flag: NSEvent.ModifierFlags in [.control, .option, .command] {
+                precondition(!move.performEditorShortcut(arrow(124, flags: fast.union(flag))))
+            }
+            move.selectionRect.origin = CGPoint(x: 2, y: 3)
+            precondition(move.performEditorShortcut(arrow(123, flags: fast)))
+            precondition(move.performEditorShortcut(arrow(126, flags: fast)))
+            precondition(move.selectionRect.origin == .zero)
+            move.captureMode = .imageEditor
+            precondition(!move.performEditorShortcut(arrow(124, flags: fast)))
+        }
+        let shortcut = EditorShortcut(keyCode: 124, modifiers: ShortcutUtils.carbonModifiers(from: .shift))
+        precondition(settings.setEditorShortcut(shortcut, for: .arrow) == nil)
+        let custom = model()
+        custom.updatePreviewImage(bitmap.makeImage(), scale: 2)
+        precondition(custom.performEditorShortcut(arrow(124, flags: fast)))
+        precondition(custom.selectedTool == .arrow && custom.selectionRect == initial)
+        precondition(settings.setEditorShortcut(nil, for: .arrow) == nil)
+        print("PASS: Shift nudges by ten physical pixels, preserving custom bindings, focus, limits and annotation undo")
         let crop = model()
         let edge = CGPoint(x: 100, y: 150)
         precondition(crop.acceptsOverlayDrag(from: edge, excluding: CGRect(x: 100, y: 308, width: 300, height: 40)))

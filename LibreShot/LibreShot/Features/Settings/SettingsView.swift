@@ -14,7 +14,7 @@ struct SettingsView: View {
                 }
                 .tag(0)
             
-            ShortcutSettingsView(settings: settings)
+            ShortcutSettingsView(settings: settings, showToolShortcuts: { selectedTab = 2 })
                 .tabItem {
                     Label("快捷键", systemImage: "keyboard")
                 }
@@ -445,143 +445,177 @@ struct GeneralSettingsView: View {
 
 struct ShortcutSettingsView: View {
     @ObservedObject var settings: SettingsService
-    @State private var registerError: Bool = false
+    @Environment(\.colorScheme) private var scheme
+    var showToolShortcuts: (() -> Void)?
+    @State private var conflict: (action: String, keys: String)?
     @State private var optionPermissionMissing = false
-    
+    @State private var showHelp = false
+
     var body: some View {
-        VStack(spacing: 0) {
-            // Header
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("快捷键")
-                        .font(.title2)
-                        .fontWeight(.semibold)
-                    
-                    Text("自定义全局快捷键，随时随地唤起截图。")
-                        .font(.body)
-                        .foregroundColor(.secondary)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack(spacing: 6) {
+                        Text("启动截图").font(.headline)
+                        Spacer()
+                        Text("点击按键修改，Esc 取消").font(.system(size: 11)).foregroundStyle(.secondary)
+                        Button { showHelp.toggle() } label: {
+                            Image(systemName: "questionmark.circle").foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("快捷键使用帮助")
+                        .help("功能键和常用操作")
+                        .popover(isPresented: $showHelp, arrowEdge: .bottom) { shortcutHelp }
+                    }
+                    if let error = settings.hotkeyRegistrationError { warning(error) }
+                    group {
+                        captureRow("区域截图", detail: "框选屏幕上的区域", symbol: "viewfinder", tint: .blue,
+                                   key: $settings.shortcutKey, modifiers: $settings.shortcutModifiers,
+                                   save: settings.saveShortcut)
+                        separator
+                        captureRow("全屏截图", detail: "截取指针所在的屏幕", symbol: "display", tint: .indigo,
+                                   key: $settings.fullScreenShortcutKey, modifiers: $settings.fullScreenShortcutModifiers,
+                                   save: settings.saveFullScreenShortcut)
+                        separator
+                        captureRow("长截图", detail: "滚动截取长页面", symbol: "arrow.up.and.down.text.horizontal", tint: .teal,
+                                   key: $settings.longScreenshotShortcutKey, modifiers: $settings.longScreenshotShortcutModifiers,
+                                   save: settings.saveLongScreenshotShortcut)
+                        separator
+                        action("双击 Option 启动区域截图", symbol: "option", tint: .purple) {
+                            Toggle("双击 Option 启动区域截图", isOn: $settings.doubleOptionEnabled)
+                                .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                                .onChange(of: settings.doubleOptionEnabled) { enabled in
+                                    let active = HotkeyService.shared.enableDoubleOption(enabled, requestPermission: enabled)
+                                    optionPermissionMissing = enabled && !active
+                                }
+                        }
+                        if settings.doubleOptionEnabled && (optionPermissionMissing || !CGPreflightListenEventAccess()) {
+                            warning("请在系统设置的「隐私与安全性 → 输入监控」中允许 LibreShot，然后重新打开应用。")
+                                .padding(.leading, 36).padding(.bottom, 10)
+                        }
+                    }
                 }
-                Spacer()
-                
-                Image(systemName: "keyboard.fill")
-                    .font(.system(size: 32))
-                    .foregroundColor(.accentColor)
-                    .opacity(0.8)
+
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack {
+                        Text("截图时").font(.headline)
+                        Spacer()
+                        if let showToolShortcuts {
+                            Button(action: showToolShortcuts) {
+                                HStack(spacing: 4) {
+                                    Text("设置工具快捷键")
+                                    Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+                                }
+                                .font(.callout).foregroundStyle(Color.accentColor)
+                            }
+                            .buttonStyle(.plain)
+                            .help("前往工具栏，选择工具即可修改快捷键")
+                        }
+                    }
+                    group {
+                        action("双击选区空白处完成截图", symbol: "cursorarrow.click", tint: .orange) {
+                            Toggle("双击选区空白处完成截图", isOn: $settings.doubleClickCompletesCapture)
+                                .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                        }
+                        .help("按自动保存设置完成截图。双击文字或序号仍可编辑。")
+                        separator
+                        action("按下空格键", symbol: "space", tint: .gray) {
+                            Picker("按下空格键", selection: $settings.editorSpaceAction) {
+                                ForEach(EditorSpaceAction.allCases, id: \.self) { action in
+                                    Text(action.title).tag(action)
+                                }
+                            }
+                            .labelsHidden().pickerStyle(.segmented).frame(width: 215)
+                        }
+                    }
+                }
             }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 20)
-            .background(Color(NSColor.controlBackgroundColor))
-            
+            .padding(.horizontal, 16)
+            .padding(.vertical, 16)
+        }
+        .background {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color.black.opacity(scheme == .dark ? 0.08 : 0.035))
+        }
+    }
+
+    private var separator: some View { Divider().padding(.leading, 36) }
+
+    private func group<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        return VStack(spacing: 0, content: content)
+            .padding(.horizontal, 12)
+            .background(scheme == .dark ? Color.white.opacity(0.065) : Color(nsColor: .controlBackgroundColor), in: shape)
+            .overlay(shape.strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.7))
+    }
+
+    private func captureRow(_ title: String, detail: String, symbol: String, tint: Color,
+                            key: Binding<Int>, modifiers: Binding<Int>, save: @escaping (Int, Int) -> Bool) -> some View {
+        let apply: (Int, Int) -> Void = { code, flags in
+            conflict = save(code, flags) ? nil : (title, ShortcutUtils.string(for: code, modifiers: flags))
+        }
+        return VStack(alignment: .leading, spacing: 0) {
+            ShortcutRow(title: title, description: detail, keyCode: key, modifiers: modifiers,
+                        onSave: apply, onClear: { apply(-1, 0) }, symbol: symbol, tint: tint)
+            if let conflict, conflict.action == title, let error = settings.shortcutError {
+                warning("\(conflict.keys) \(error)，已保留原设置")
+                    .padding(.leading, 36).padding(.bottom, 8)
+            }
+        }
+    }
+
+    private func warning(_ text: String) -> some View {
+        Label(text, systemImage: "exclamationmark.triangle.fill")
+            .font(.callout).foregroundStyle(.red)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func action<Control: View>(_ title: String, symbol: String, tint: Color,
+                                      @ViewBuilder control: () -> Control) -> some View {
+        HStack(spacing: 10) {
+            ShortcutIcon(symbol: symbol, tint: tint)
+            Text(title)
+            Spacer(minLength: 4)
+            control()
+        }
+        .frame(minHeight: 48)
+    }
+
+    private var shortcutHelp: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("录入快捷键").font(.headline)
+            Text("点击按键后输入组合键，按 Esc 取消。F1–F19 可单独使用。如果上排按键控制亮度或音量，请配合 Fn 使用。")
+                .fixedSize(horizontal: false, vertical: true)
             Divider()
-            if registerError || settings.hotkeyRegistrationError != nil {
-                Label((registerError ? settings.shortcutError : nil) ?? settings.hotkeyRegistrationError ?? "快捷键注册失败，可能已被其他应用占用", systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption)
-                    .foregroundColor(.red)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 24)
-                    .padding(.vertical, 8)
-            }
-            
-            // Content
-            ScrollView {
-                VStack(spacing: 20) {
-                    
-                    // Selection Capture
-                    ShortcutRow(
-                        title: "区域截图",
-                        description: "选择屏幕区域进行截图、标注或贴图。",
-                        keyCode: $settings.shortcutKey,
-                        modifiers: $settings.shortcutModifiers,
-                        onSave: { k, m in saveShortcut(keyCode: k, modifiers: m) },
-                        onClear: { saveShortcut(keyCode: -1, modifiers: 0) }
-                    )
-                    
-                    Divider()
-                        .padding(.horizontal, 16)
-                    
-                    // Full Screen Capture
-                    ShortcutRow(
-                        title: "全屏截图",
-                        description: "捕捉鼠标所在屏幕的全屏内容并进入标注编辑，确认后复制或保存。",
-                        keyCode: $settings.fullScreenShortcutKey,
-                        modifiers: $settings.fullScreenShortcutModifiers,
-                        onSave: { k, m in saveFullScreenShortcut(keyCode: k, modifiers: m) },
-                        onClear: { saveFullScreenShortcut(keyCode: -1, modifiers: 0) }
-                    )
-                    
-                    Divider()
-                        .padding(.horizontal, 16)
-                    
-                    ShortcutRow(
-                        title: "长截图",
-                        description: "框选滚动区域，完成后进入标注或预览。",
-                        keyCode: $settings.longScreenshotShortcutKey,
-                        modifiers: $settings.longScreenshotShortcutModifiers,
-                        onSave: { k, m in saveLongScreenshotShortcut(keyCode: k, modifiers: m) },
-                        onClear: { saveLongScreenshotShortcut(keyCode: -1, modifiers: 0) }
-                    )
-
-                    Text("F1–F19 可单独设为截图快捷键。若上排按键默认调节音量或亮度，请配合 Fn 使用，或在系统键盘设置中启用标准功能键。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-
-                    Toggle("双击 Option 启动区域截图", isOn: $settings.doubleOptionEnabled)
-                        .onChange(of: settings.doubleOptionEnabled) { enabled in
-                            let active = HotkeyService.shared.enableDoubleOption(enabled, requestPermission: enabled)
-                            optionPermissionMissing = enabled && !active
-                        }
-                    if optionPermissionMissing || (settings.doubleOptionEnabled && !CGPreflightListenEventAccess()) {
-                        Text("需要在系统设置的“隐私与安全性 → 输入监控”中允许 LibreShot，授权后重新启动应用。")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    Divider()
-                    Toggle("双击选区空白处完成截图", isOn: $settings.doubleClickCompletesCapture)
-                    Text("适用于所有标注工具，遵循自动保存设置；双击已有文字或序号仍可编辑，编辑输入框及标注控制点不会触发完成。")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Picker("编辑时空格", selection: $settings.editorSpaceAction) {
-                        ForEach(EditorSpaceAction.allCases, id: \.self) { action in
-                            Text(action.title).tag(action)
-                        }
-                    }
-                    Text("标注工具和保存等编辑快捷键，可在“工具栏”页点选工具设置。选中标注后按 Delete 删除，⌘Z 撤销。")
-                        .font(.caption).foregroundStyle(.secondary)
-
+            Text("截图时的常用操作").font(.headline)
+            Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 8) {
+                GridRow { Text("方向键"); Text("移动选区 1 像素") }
+                GridRow { Text("Shift + 方向键"); Text("移动选区 10 像素") }
+                GridRow { Text("Shift + 拖动"); Text("直线或箭头按 45° 对齐") }
+                GridRow { Text("Delete"); Text("删除选中的标注") }
+                if let undo = settings.editorShortcuts[ToolbarItem.undo.rawValue] {
+                    GridRow { Text(undo.title); Text("撤销上一步") }
                 }
-                .padding(24)
             }
+            Text("方向键若已绑定工具，优先使用工具快捷键。")
+                .font(.caption).foregroundStyle(.secondary)
         }
-        .background(Color(NSColor.windowBackgroundColor))
+        .font(.callout).padding(16).frame(width: 318)
     }
-    
-    private func saveShortcut(keyCode: Int, modifiers: Int) {
-        if keyCode != -1 {
-            let success = settings.saveShortcut(keyCode: keyCode, modifiers: modifiers)
-            registerError = !success
-            return
-        }
-        registerError = false
-        _ = settings.saveShortcut(keyCode: -1, modifiers: 0)
-    }
-    
-    private func saveFullScreenShortcut(keyCode: Int, modifiers: Int) {
-        if keyCode != -1 {
-            let success = settings.saveFullScreenShortcut(keyCode: keyCode, modifiers: modifiers)
-            registerError = !success
-            return
-        }
-        registerError = false
-        _ = settings.saveFullScreenShortcut(keyCode: -1, modifiers: 0)
-    }
-    
-    private func saveLongScreenshotShortcut(keyCode: Int, modifiers: Int) {
-        if keyCode != -1 {
-            let success = settings.saveLongScreenshotShortcut(keyCode: keyCode, modifiers: modifiers)
-            registerError = !success
-            return
-        }
-        registerError = false
-        _ = settings.saveLongScreenshotShortcut(keyCode: -1, modifiers: 0)
+}
+
+private struct ShortcutIcon: View {
+    let symbol: String
+    let tint: Color
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: 14, weight: .medium))
+            .foregroundStyle(.white)
+            .frame(width: 26, height: 26)
+            .background(tint.gradient, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .accessibilityHidden(true)
     }
 }
 
@@ -592,37 +626,22 @@ struct ShortcutRow: View {
     @Binding var modifiers: Int
     let onSave: (Int, Int) -> Void
     let onClear: () -> Void
-    
+    var symbol = "viewfinder"
+    var tint = Color.blue
+
     var body: some View {
-        HStack(alignment: .center, spacing: 16) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundColor(.primary)
-                
-                Text(description)
-                    .font(.system(size: 12))
-                    .foregroundColor(.secondary)
+        HStack(spacing: 10) {
+            ShortcutIcon(symbol: symbol, tint: tint)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.system(size: 13, weight: .medium))
+                Text(description).font(.system(size: 11)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            
-            Spacer()
-            
-            ShortcutRecorder(
-                keyCode: $keyCode,
-                modifiers: $modifiers,
-                onShortcutRecorded: onSave,
-                onClear: onClear,
-                unmodifiedKeys: .functionKeys
-            )
-            .frame(width: 140)
+            Spacer(minLength: 4)
+            ShortcutRecorder(keyCode: $keyCode, modifiers: $modifiers, onShortcutRecorded: onSave,
+                             onClear: onClear, unmodifiedKeys: .functionKeys, actionTitle: title)
         }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(Color(NSColor.controlBackgroundColor))
-                .shadow(color: Color.black.opacity(0.05), radius: 1, x: 0, y: 1)
-        )
+        .frame(minHeight: 52)
     }
 }
 
@@ -685,9 +704,9 @@ private struct ToolbarShortcutRecorder: View {
                 },
                 onClear: { error = settings.setEditorShortcut(nil, for: item) },
                 unmodifiedKeys: .all,
-                recordingWidth: 116
+                recordingWidth: 116,
+                actionTitle: item.title
             )
-            .accessibilityLabel("\(item.title)快捷键")
             if let error { Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
         }
         .onChange(of: settings.editorShortcuts) { _ in error = nil }

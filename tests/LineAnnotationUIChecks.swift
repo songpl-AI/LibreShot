@@ -57,13 +57,16 @@ import SwiftUI
         drain(0.25)
         let layout = ToolbarLayout(items: model.visibleToolbarItems, availableWidth: size.width - 20)
         let frame = layout.frame(selection: model.selectionRect, screenSize: size)
-        let column = CGFloat(layout.rows[0].firstIndex(of: .line)!)
         let first = frame.minX + ToolbarLayout.padding + ToolbarLayout.buttonSize / 2
-        let button = CGPoint(x: first + column * (ToolbarLayout.buttonSize + layout.horizontalSpacing), y: frame.midY)
-        send(.leftMouseDown, button)
-        send(.leftMouseUp, button)
-        drain(0.2)
-        precondition(model.selectedTool == .line)
+        func choose(_ item: ToolbarItem) {
+            let column = CGFloat(layout.rows[0].firstIndex(of: item)!)
+            let button = CGPoint(x: first + column * (ToolbarLayout.buttonSize + layout.horizontalSpacing), y: frame.midY)
+            send(.leftMouseDown, button)
+            send(.leftMouseUp, button)
+            drain(0.2)
+            precondition(model.selectedTool == item.annotationType)
+        }
+        choose(.line)
         let start = CGPoint(x: 120, y: 120), end = CGPoint(x: 410, y: 150)
         drag(start, end)
         precondition(model.annotations.count == 1 && model.annotations[0].endPoint == end)
@@ -72,12 +75,43 @@ import SwiftUI
         precondition(model.annotations.count == 1 && model.annotations[0].startPoint == start && model.annotations[0].endPoint == adjusted)
         drag(CGPoint(x: 120, y: 260), CGPoint(x: 475, y: 280), .shift)
         precondition(model.annotations.count == 2 && model.annotations[1].endPoint == CGPoint(x: 475, y: 260))
+        choose(.arrow)
+        drag(CGPoint(x: 120, y: 212), CGPoint(x: 475, y: 224), .shift)
+        precondition(model.annotations.count == 3 && model.annotations[2].type == .arrow &&
+                     model.annotations[2].endPoint == CGPoint(x: 475, y: 212))
         if let path = ProcessInfo.processInfo.environment["LIBRESHOT_QA_OUTPUT"] {
             try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
             let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
             host.cacheDisplay(in: host.bounds, to: rep)
             try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: path + "/line-overlay.png"))
         }
-        print("PASS: native toolbar click, free drawing, endpoint drag and Shift through preview and release")
+        for item in [ToolbarItem.line, .arrow] {
+            choose(item)
+            let a = CGPoint(x: 300, y: 300), b = CGPoint(x: 312, y: 300)
+            drag(a, b)
+            drag(CGPoint(x: 306, y: 300), CGPoint(x: 306, y: 320))
+            precondition(model.annotations.last?.type == item.annotationType &&
+                         model.annotations.last?.startPoint == CGPoint(x: 300, y: 320) &&
+                         model.annotations.last?.endPoint == CGPoint(x: 312, y: 320))
+            model.undoLastAnnotation()
+            model.undoLastAnnotation()
+        }
+        print("PASS: native toolbar, free drawing, endpoint drag, short strokes and Shift through preview and release")
+        let bitmap = CGContext(data: nil, width: 1360, height: 1040, bitsPerComponent: 8, bytesPerRow: 0,
+                               space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        model.previewImage = bitmap.makeImage()
+        model.previewScale = 2
+        let before = model.selectionRect
+        for (step, offset) in [0.5, 5.5, 10.5].enumerated() {
+            let flags: NSEvent.ModifierFlags = step == 0 ? [.numericPad, .function] : [.numericPad, .function, .shift]
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                characters: "\u{f703}", charactersIgnoringModifiers: "\u{f703}", isARepeat: step == 2, keyCode: 124)!
+            app.postEvent(event, atStart: false)
+            drain(0.08)
+            precondition(model.selectionRect == before.offsetBy(dx: offset, dy: 0))
+            precondition(model.annotations[0].startPoint.x == start.x + offset)
+        }
+        print("PASS: native arrow, Shift-arrow and key repeat move the 2x selection and drawings once per event")
     }
 }

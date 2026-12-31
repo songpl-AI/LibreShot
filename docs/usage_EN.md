@@ -16,7 +16,7 @@ Left-click the menu bar scissors to start area capture by default; right-click o
 
 Before selecting a region, the magnifier shows the sRGB color under the pointer. Press Shift to switch between RGB and HEX. Press `⌘C` to copy the color and exit. After selecting a region, use the toolbar’s corner-style button to change the whole capture. Saving, copying and pinning use the selected style. New installations use square corners. Updates keep your saved choice. Choose square or rounded corners in Settings → General → Screenshot Style. The toolbar changes only the current capture.
 
-After selecting an area, press an arrow key to move the selection and its annotations by one physical pixel. Hold the key to repeat. Text input, property controls, image translation and custom tool shortcuts take priority.
+After selecting an area, use the arrow keys to move the selection and its annotations by one physical pixel. Hold Shift to move ten pixels per step. Hold the arrow key to repeat. Text input, property controls, image translation and custom tool shortcuts take priority.
 
 ## Annotation and properties
 
@@ -26,8 +26,8 @@ In Select/Move mode, drag blank space inside the capture region to move the enti
 
 First-use and reset defaults are: stroke width 3, text size 24, number size 16, rectangle corner radius 8, mosaic grain 16, blur intensity 12 and effect brush width 20. Saved custom choices still take precedence. Older rectangles without a corner setting retain square corners until reset applies radius 8.
 
-- **Line** appears next to Arrow by default. Drag to draw, drag the stroke to move it, or drag either endpoint to resize and rotate it. Hold Shift while drawing or adjusting an endpoint to snap to horizontal, vertical or 45° angles. Line remembers its own color and width.
-- **Rectangle, ellipse, arrow and pen**: Drag on empty space to draw. Set rectangle corner radius with a slider or exact input (0–128); 0 means square corners. The effective radius never exceeds half the shorter side.
+- **Line and Arrow** appear next to each other by default. Drag to draw. Drag the middle to move even a short stroke, or drag either endpoint to resize and rotate it. Hold Shift while drawing or adjusting an endpoint to snap to horizontal, vertical or 45° angles. Release Shift to adjust freely. Line remembers its own color and width.
+- **Rectangle, ellipse and pen** draw on empty space. Set the rectangle corner radius with a slider or enter a value from 0 to 128. Zero gives square corners. The effective radius never exceeds half the shorter side.
 - **Select and adjust**: In Select/Move mode, press and drag a rectangle or ellipse (interior or outline) to move it immediately. With another tool active, press an outline showing the hand cursor to move it without a preliminary click; the interior stays a drawing area. Clicking still selects; handles resize and arrow endpoints adjust. Delete/Backspace removes the selection; `⌘Z` undoes. Select/Move or clicking the active tool again returns to selection mode.
 - **Text**: Choose Text, click the image and type inline. Return inserts a line break; click empty space to commit. Resize selected text with its bottom-right handle.
 - **Numbers**: Click to place incrementing numbers. Set filled/outlined style, size and independent border, fill and digit colors. The quick palette adjusts fill for filled numbers or border for outlined numbers. Open More Color Settings to choose a color target and use the shared palette or a custom color. Outline mode hides fill options; filled numbers can have no border, and digits support automatic coloring. Switching modes retains the fill preference.
@@ -74,5 +74,7 @@ Screenshots, OCR and translation text are processed locally. Initial language-pa
 ## Settings
 
 Use the menu bar or `⌘,` while LibreShot is active. Configure save folder, Auto Save, launch at login, Dock icon, capture sound, capture corners, shortcuts, double-Option, double-click completion and Space behavior.
+
+Under Shortcuts, click the keycaps next to a capture action and press a combination or a single function key (F1–F19). Esc cancels recording. Click × to clear a shortcut. If a key is taken, the row names the conflicting action and keeps your previous shortcut. The lower section controls double-click and Space behavior. Use the question mark for tips or follow the tool shortcuts link to the Toolbar tab.
 
 Toolbar settings show tools in order from left to right, then top to bottom. Drag a tool to reorder it. Select a tool to change its visibility, edit its shortcut or move it with the arrow buttons. Complete and Cancel always remain visible. Changes apply to the next capture. Hiding the default tool falls back to Select/Move. Restore Defaults resets visibility, order, the default tool and alignment. Hover a property slider to see its value and adjust it with the wheel.

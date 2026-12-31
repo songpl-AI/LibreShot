@@ -116,7 +116,7 @@ struct EditorToolbarView: View {
             label = settings.autoSaveEnabled ? "完成：复制并自动保存" : "完成：复制到剪贴板"
         case .save: label = "保存到预设目录"
         case .pin: label = "贴图到屏幕：在截图位置显示，可滚轮缩放"
-        case .line: label = "直线（按住 Shift 画水平线、垂直线或 45° 斜线）"
+        case .line, .arrow: label = "\(item.title)（按住 Shift 对齐到水平、垂直或 45°）"
         case .corners: label = viewModel.useRoundedCorners ? "当前是圆角，切换为直角" : "当前是直角，切换为圆角"
         case .mosaic: label = "马赛克"
         case .blur: label = "模糊"

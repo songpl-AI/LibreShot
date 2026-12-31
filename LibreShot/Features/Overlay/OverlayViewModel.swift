@@ -296,10 +296,11 @@ class OverlayViewModel: ObservableObject {
 
     func performEditorShortcut(_ event: NSEvent, textResponder: Bool = false) -> Bool {
         guard !selectionRect.isEmpty, event.type == .keyDown else { return false }
-        if (123...126).contains(event.keyCode), ShortcutUtils.carbonModifiers(from: event.modifierFlags) == 0,
+        if (123...126).contains(event.keyCode),
+           event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
            !textResponder, !isToolPropertyInputActive,
            !settings.editorShortcuts.values.contains(where: { $0.matches(event) }) {
-            return nudgeSelection(keyCode: event.keyCode)
+            return nudgeSelection(keyCode: event.keyCode, pixels: event.modifierFlags.contains(.shift) ? 10 : 1)
         }
         guard state == .editing else { return false }
         if toolPropertyInputID != nil {
@@ -871,7 +872,7 @@ class OverlayViewModel: ObservableObject {
             let opposite = handle == .start ? drag.annotation.endPoint : drag.annotation.startPoint
             let target = CGPoint(x: originalPoint.x + point.x - drag.start.x,
                                  y: originalPoint.y + point.y - drag.start.y)
-            let endpoint = constrainAngle && drag.annotation.type == .line
+            let endpoint = constrainAngle
                 ? alignedLinePoint(from: opposite, to: target, within: bounds)
                 : clampPoint(target, to: bounds)
             if hypot(endpoint.x - opposite.x, endpoint.y - opposite.y) >= annotationClickTolerance {
@@ -1027,12 +1028,11 @@ class OverlayViewModel: ObservableObject {
         guard state == .editing, var annotation = currentAnnotation ?? pendingDrawing else { return }
         
         let nextPoint: CGPoint
-        switch annotation.type {
-        case .line where constrainAngle:
+        if constrainAngle && annotation.type.hasEndpointHandles {
             nextPoint = alignedLinePoint(from: annotation.startPoint, to: point, within: selectionRect)
-        case .mosaic, .blur:
+        } else if annotation.type == .mosaic || annotation.type == .blur {
             nextPoint = clampPoint(point, to: selectionRect)
-        default:
+        } else {
             nextPoint = point
         }
         annotation.endPoint = nextPoint
@@ -1778,11 +1778,11 @@ class OverlayViewModel: ObservableObject {
                                   y: selectionDragStartRect.minY + deltaY), within: bounds)
     }
 
-    private func nudgeSelection(keyCode: UInt16) -> Bool {
+    private func nudgeSelection(keyCode: UInt16, pixels: CGFloat) -> Bool {
         guard canResizeSelection, allowsCaptureCompletion, !isEditingText, !isResizingText,
               !isMovingSelection, !isTransformingShape, !hasDrawingGesture, activeSelectionHandle == nil,
               translationSource == nil, let image = previewImage, previewScale.isFinite, previewScale > 0 else { return false }
-        let step = 1 / previewScale
+        let step = pixels / previewScale
         var target = selectionRect.origin
         switch keyCode {
         case 123: target.x -= step

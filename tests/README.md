@@ -6,8 +6,10 @@
 | --- | --- |
 | `make lint` | Git 改动中的空白错误、Swift / Bash / Python 语法、Xcode 工程及 plist 格式、沙盒声明、常用文档本地链接 |
 | `make check` | 上述检查及换包事务、导出像素、直线标注、保存权限与并发写入、选区方向键、长截图引擎与向上连续滚动回归。使用临时文件与合成样本 |
-| `bash tests/run-line-annotation-checks.sh` | 旧工具栏升级、直线绘制与端点、Shift 对齐、属性与撤销，检查裁剪、贴图、长图的 1×／2× 像素及临时文件与独立剪贴板的一致性 |
-| `bash tests/run-line-annotation-checks.sh --ui` | 短暂打开原生测试窗口，向窗口内投递点击及拖动事件，验证直线按钮、拖动端点与 Shift 预览、松手。可用 `LIBRESHOT_QA_OUTPUT` 指定预览图输出目录 |
+| `bash tests/run-line-annotation-checks.sh` | 旧工具栏升级、短直线和箭头的整体移动与端点、Shift 对齐、属性与撤销，检查裁剪、贴图、长图的 1×／2× 像素及临时文件与独立剪贴板的一致性 |
+| `bash tests/run-line-annotation-checks.sh --ui` | 在原生测试窗口内点击直线及箭头，拖动线身和端点，检查 Shift 预览和松手结果。可用 `LIBRESHOT_QA_OUTPUT` 指定预览图输出目录 |
+| `bash tests/run-selection-move-checks.sh` | 1×／2× 选区和标注移动、方向键每步 1 像素、Shift 每步 10 像素、长按、边界、输入焦点和自定义快捷键优先级 |
+| `bash tests/run-shortcut-settings-checks.sh` | 在原生设置窗口用独立偏好验证录入、冲突、取消、清除、持久化、双击、空格和工具栏跳转。可用 `LIBRESHOT_QA_OUTPUT` 保存浅色、深色和交互状态图。只向测试窗口投递事件 |
 | `make list` | 从目录列出专项脚本。用 `bash tests/run-…-checks.sh` 运行选定项 |
 
 命令行编译共用 [compile-checks.sh](compile-checks.sh)，可传输出路径和独立 Swift 入口，设置 `LIBRESHOT_OPTIMIZE=1` 启用优化。需要签名、交互和实际屏幕的场景按[安装验收规范](../docs/operations/install-and-permissions.md)单独验证。历次结果见 [QA 记录](../docs/qa/)。

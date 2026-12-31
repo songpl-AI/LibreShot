@@ -24,75 +24,72 @@ enum UnmodifiedShortcutKeys {
 struct ShortcutRecorder: View {
     @Binding var keyCode: Int
     @Binding var modifiers: Int
-    var onShortcutRecorded: ((Int, Int) -> Void)? = nil
-    var onClear: (() -> Void)? = nil
+    var onShortcutRecorded: ((Int, Int) -> Void)?
+    var onClear: (() -> Void)?
     var unmodifiedKeys: UnmodifiedShortcutKeys = .none
-    var recordingWidth: CGFloat = 140
-    var recordingHeight: CGFloat = 28
-    var textSize: CGFloat = 13
-    var embedsClearButton = false
-    
+    var recordingWidth: CGFloat = 136
+    var actionTitle = ""
+
     @State private var isRecording = false
     @State private var rejectedKey = false
     @State private var isHovering = false
-    
+
+    private var prompt: String {
+        rejectedKey ? unmodifiedKeys.rejectionPrompt : "按下快捷键"
+    }
+
     var body: some View {
-        HStack(spacing: 4) {
-            Button(action: {
-                if !isRecording {
-                    startRecording()
-                }
-            }) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(isRecording ? Color.accentColor.opacity(0.1) : Color(NSColor.controlBackgroundColor))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6)
-                                .stroke(isRecording ? Color.accentColor : Color(NSColor.separatorColor), lineWidth: 1)
-                        )
+        HStack(spacing: 6) {
+            Button {
+                rejectedKey = false
+                isRecording.toggle()
+            } label: {
+                Group {
                     if isRecording {
-                        Text(rejectedKey ? unmodifiedKeys.rejectionPrompt : "输入快捷键...")
-                            .font(.system(size: textSize))
-                            .foregroundColor(.secondary)
-                            .lineLimit(1)
-                    } else if keyCode != -1 {
-                        Text(currentShortcutString)
-                            .font(.system(size: textSize, weight: .medium, design: .monospaced))
-                            .lineLimit(1)
+                        Text(prompt)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(Color.accentColor)
+                            .lineLimit(1).minimumScaleFactor(0.8)
+                    } else if keyCode >= 0 {
+                        ShortcutKeycaps(keys: ShortcutUtils.keycaps(for: keyCode, modifiers: modifiers))
                     } else {
-                        Text("未设置")
-                            .font(.system(size: textSize))
-                            .foregroundColor(.secondary)
-                    }
-                    if embedsClearButton, keyCode != -1, !isRecording {
-                        HStack {
-                            Spacer()
-                            Button(action: clearShortcut) {
-                                Image(systemName: "xmark.circle.fill")
-                                    .foregroundColor(.secondary)
-                                    .imageScale(.small)
-                            }
-                            .buttonStyle(.plain)
-                            .help("清除快捷键")
-                            .padding(.trailing, 4)
-                        }
+                        Label("设置快捷键", systemImage: "plus")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(Color.accentColor)
                     }
                 }
-                .frame(width: recordingWidth, height: recordingHeight)
+                .frame(width: recordingWidth, height: 30,
+                       alignment: isRecording || unmodifiedKeys == .all ? .center : .trailing)
+                .contentShape(Rectangle())
+                .background {
+                    if isRecording {
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(Color.accentColor.opacity(0.10))
+                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.accentColor, lineWidth: 1.2))
+                    }
+                }
             }
             .buttonStyle(.plain)
-            .onHover { hover in
-                isHovering = hover
+            .onHover { isHovering = $0 }
+            .foregroundStyle(isHovering ? Color.accentColor : Color.primary)
+            .help(isRecording ? "按 Esc 取消录入" : "点击设置\(actionTitle)快捷键")
+            .accessibilityLabel("\(actionTitle)快捷键")
+            .accessibilityValue(isRecording ? prompt : (keyCode < 0 ? "未设置" : ShortcutUtils.string(for: keyCode, modifiers: modifiers)))
+            .accessibilityHint(isRecording ? "按 Esc 取消录入" : "按下后输入新的快捷键")
+
+            Button(action: clearShortcut) {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 18, height: 24)
+                    .contentShape(Rectangle())
             }
-            if !embedsClearButton, keyCode != -1, !isRecording {
-                Button(action: clearShortcut) {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundColor(.secondary)
-                        .imageScale(.medium)
-                }
-                .buttonStyle(.plain)
-                .help("清除快捷键")
-            }
+            .buttonStyle(.plain)
+            .help("清除\(actionTitle)快捷键")
+            .accessibilityLabel("清除\(actionTitle)快捷键")
+            .disabled(keyCode < 0 || isRecording)
+            .opacity(keyCode < 0 || isRecording ? 0 : 0.65)
+            .accessibilityHidden(keyCode < 0 || isRecording)
         }
         .background(
             RecorderWindowManager(
@@ -108,26 +105,47 @@ struct ShortcutRecorder: View {
                     isRecording = false
                 },
                 onKeyRejected: { rejectedKey = true },
-                onCancel: {
-                    isRecording = false
-                }
+                onCancel: { isRecording = false }
             )
         )
+        .onDisappear { isRecording = false }
     }
-    
-    private func startRecording() {
-        print("Starting recording...")
-        rejectedKey = false
-        isRecording = true
-    }
-    
+
     private func clearShortcut() {
         if let onClear { onClear() }
         else { keyCode = -1; modifiers = 0 }
     }
-    
-    private var currentShortcutString: String {
-        return ShortcutUtils.string(for: keyCode, modifiers: modifiers)
+}
+
+/// Treat multi-character keys (F19, Enter) as single keycaps.
+private struct ShortcutKeycaps: View {
+    let keys: [String]
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            row(width: 25, spacing: 4, font: 13)
+            row(width: 18, spacing: 2, font: 11)
+        }
+        .accessibilityHidden(true)
+    }
+
+    private func row(width: CGFloat, spacing: CGFloat, font: CGFloat) -> some View {
+        HStack(spacing: spacing) {
+            ForEach(keys.indices, id: \.self) { index in
+                Text(keys[index])
+                    .font(.system(size: font, weight: .medium, design: .rounded))
+                    .padding(.horizontal, spacing)
+                    .frame(minWidth: width, minHeight: 23)
+                    .background {
+                        let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        shape.fill(scheme == .dark ? Color.white.opacity(0.11) : Color(white: 0.985))
+                            .overlay(shape.strokeBorder(Color.primary.opacity(0.16), lineWidth: 0.7))
+                            .shadow(color: .black.opacity(0.12), radius: 0.3, y: 1)
+                    }
+            }
+        }
+        .fixedSize()
     }
 }
 
@@ -150,7 +168,7 @@ struct RecorderWindowManager: NSViewRepresentable {
         context.coordinator.onKeyRejected = onKeyRejected
         context.coordinator.onCancel = onCancel
         if isRecording {
-            context.coordinator.startMonitoring(in: nsView.window)
+            context.coordinator.startMonitoring(in: nsView.window, recorder: nsView)
         } else {
             context.coordinator.stopMonitoring()
         }
@@ -169,7 +187,7 @@ struct RecorderWindowManager: NSViewRepresentable {
         var onKeyRecorded: ((Int, Int) -> Void)?
         var onKeyRejected: (() -> Void)?
         var onCancel: (() -> Void)?
-        private var keyDownMonitor: Any?
+        private var eventMonitor: Any?
         private var recordingObserver: NSObjectProtocol?
         private var windowObservers: [NSObjectProtocol] = []
         private weak var recordingWindow: NSWindow?
@@ -181,8 +199,8 @@ struct RecorderWindowManager: NSViewRepresentable {
             self.onCancel = onCancel
         }
         
-        func startMonitoring(in window: NSWindow? = nil) {
-            guard keyDownMonitor == nil, let owner = window ?? NSApp.keyWindow, owner.isVisible else { return }
+        func startMonitoring(in window: NSWindow? = nil, recorder: NSView? = nil) {
+            guard eventMonitor == nil, let owner = window ?? NSApp.keyWindow, owner.isVisible else { return }
             recordingWindow = owner
             recordingObserver = NotificationCenter.default.addObserver(forName: .shortcutRecordingStarted, object: nil, queue: .main) { [weak self] notification in
                 guard let self, let other = notification.object as? Coordinator, other !== self else { return }
@@ -194,14 +212,21 @@ struct RecorderWindowManager: NSViewRepresentable {
                     self?.cancelRecording()
                 })
             }
-            keyDownMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown]) { [weak self, weak recorder] event in
                 guard let self else { return event }
+                if event.type == .leftMouseDown {
+                    // Let a second click on the recorder toggle it off, and forward other clicks as usual.
+                    if let recorder, event.window === recorder.window,
+                       recorder.bounds.contains(recorder.convert(event.locationInWindow, from: nil)) { return event }
+                    self.cancelRecording()
+                    return event
+                }
                 return self.handleKeyEvent(event)
             }
         }
 
         func handleKeyEvent(_ event: NSEvent) -> NSEvent? {
-            guard keyDownMonitor != nil, let owner = recordingWindow,
+            guard eventMonitor != nil, let owner = recordingWindow,
                   owner.isVisible, event.window === owner else {
                 cancelRecording()
                 return event
@@ -231,9 +256,9 @@ struct RecorderWindowManager: NSViewRepresentable {
                 NotificationCenter.default.removeObserver(recordingObserver)
                 self.recordingObserver = nil
             }
-            if let monitor = keyDownMonitor {
+            if let monitor = eventMonitor {
                 NSEvent.removeMonitor(monitor)
-                keyDownMonitor = nil
+                eventMonitor = nil
             }
             windowObservers.forEach(NotificationCenter.default.removeObserver)
             windowObservers = []
@@ -350,25 +375,20 @@ struct ShortcutUtils {
         kVK_F11, kVK_F12, kVK_F13, kVK_F14, kVK_F15, kVK_F16, kVK_F17, kVK_F18, kVK_F19
     ]
 
-    static func string(for keyCode: Int, modifiers: Int) -> String {
-        var str = ""
-        
-        if (modifiers & cmdKey) != 0 { str += "⌘" }
-        if (modifiers & shiftKey) != 0 { str += "⇧" }
-        if (modifiers & optionKey) != 0 { str += "⌥" }
-        if (modifiers & controlKey) != 0 { str += "⌃" }
-        
-        // Very basic mapping, a real app would use TISCopyCurrentKeyboardLayoutInputSource
-        // For now, we assume US layout or simple mapping
-        if let keyStr = keyString(for: keyCode) {
-            str += keyStr
-        } else {
-            str += "?"
-        }
-        
-        return str
+    static func keycaps(for keyCode: Int, modifiers: Int) -> [String] {
+        var keys: [String] = []
+        if modifiers & cmdKey != 0 { keys.append("⌘") }
+        if modifiers & shiftKey != 0 { keys.append("⇧") }
+        if modifiers & optionKey != 0 { keys.append("⌥") }
+        if modifiers & controlKey != 0 { keys.append("⌃") }
+        keys.append(keyString(for: keyCode) ?? "?")
+        return keys
     }
-    
+
+    static func string(for keyCode: Int, modifiers: Int) -> String {
+        keycaps(for: keyCode, modifiers: modifiers).joined()
+    }
+
     static func carbonModifiers(from flags: NSEvent.ModifierFlags) -> Int {
         var mods = 0
         if flags.contains(.command) { mods |= cmdKey }

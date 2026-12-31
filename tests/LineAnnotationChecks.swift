@@ -9,8 +9,11 @@ import SwiftUI
         defer { defaults.removePersistentDomain(forName: suite) }
         checkToolbar(defaults)
         let settings = SettingsService(defaults: defaults)
+        checkSegmentDrag(settings: settings)
         checkDrawing(settings: settings, defaults: defaults)
-        checkAlignment(settings: settings)
+        for tool in [ToolbarItem.line, .arrow] {
+            checkAlignment(settings: settings, tool: tool)
+        }
         try await checkExport(settings: settings)
     }
 
@@ -45,6 +48,37 @@ import SwiftUI
         precondition(hidden.initialAnnotationTool == nil && !hidden.toolbarConfiguration.isVisible(line))
         hidden.restoreDefaultToolbar()
         print("PASS: toolbar upgrade, ordering, shortcut, text input priority and hidden default fallback")
+    }
+
+    @MainActor private static func checkSegmentDrag(settings: SettingsService) {
+        for tool in [AnnotationType.line, .arrow] {
+            for length: CGFloat in [5, 6, 12, 16, 18, 80] {
+                for direction in [CGPoint(x: 1, y: 0), CGPoint(x: 0, y: -1), CGPoint(x: -0.6, y: 0.8)] {
+                    let model = OverlayViewModel(settings: settings)
+                    model.state = .editing
+                    model.selectionRect = CGRect(x: 0, y: 0, width: 400, height: 300)
+                    model.selectTool(tool)
+                    let start = CGPoint(x: 150, y: 150)
+                    let end = CGPoint(x: start.x + direction.x * length, y: start.y + direction.y * length)
+                    model.handleDrawingDrag(from: start, to: end)
+                    model.endDrawing()
+                    let original = model.annotations[0]
+                    let center = CGPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)
+                    for point in [center, start, end] {
+                        let target = CGPoint(x: point.x + 20, y: point.y + 15)
+                        precondition(model.handleSelectedShapeDrag(from: point, to: target, within: model.selectionRect))
+                        model.endSelectedShapeDrag()
+                        let result = model.annotations[0]
+                        precondition(result.startPoint == (point == end ? start : CGPoint(x: start.x + 20, y: start.y + 15)) &&
+                                     result.endPoint == (point == start ? end : CGPoint(x: end.x + 20, y: end.y + 15)),
+                                     "\(tool) length \(length) grabbed the wrong part at \(point)")
+                        model.undoLastAnnotation()
+                        precondition(model.annotations == [original])
+                    }
+                }
+            }
+        }
+        print("PASS: 108 line and arrow drags keep the midpoint and both ends independently usable, with undo")
     }
 
     @MainActor private static func checkDrawing(settings: SettingsService, defaults: UserDefaults) {
@@ -138,11 +172,11 @@ import SwiftUI
         print("PASS: selected-line styling, grouped slider undo and separate persisted line and arrow styles")
     }
 
-    @MainActor private static func checkAlignment(settings: SettingsService) {
+    @MainActor private static func checkAlignment(settings: SettingsService, tool: ToolbarItem) {
         let edit = OverlayViewModel(settings: settings)
         edit.state = .editing
         edit.selectionRect = CGRect(x: 20, y: 30, width: 400, height: 300)
-        edit.performToolbarItem(.line)
+        edit.performToolbarItem(tool)
         let far = CGPoint(x: 200, y: 100)
         let anchor = CGPoint(x: 100, y: 100)
         for (pointer, snapped) in [
@@ -153,12 +187,12 @@ import SwiftUI
             (CGPoint(x: 180, y: 40), CGPoint(x: 170, y: 30))
         ] {
             edit.handleDrawingDrag(from: anchor, to: pointer, constrainAngle: true)
-            precondition(edit.currentAnnotation?.endPoint == snapped)
+            precondition(edit.currentAnnotation?.endPoint == snapped, "\(tool) should align during preview")
             edit.updateDrawing(to: pointer, constrainAngle: false)
             precondition(edit.currentAnnotation?.endPoint == pointer)
             edit.updateDrawing(to: pointer, constrainAngle: true)
             edit.endDrawing()
-            precondition(edit.annotations.last?.endPoint == snapped)
+            precondition(edit.annotations.last?.type == tool.annotationType && edit.annotations.last?.endPoint == snapped)
             edit.undoLastAnnotation()
         }
         edit.handleDrawingDrag(from: anchor, to: far)
@@ -171,11 +205,11 @@ import SwiftUI
                                                 within: edit.selectionRect, constrainAngle: true))
         edit.endSelectedShapeDrag()
         precondition(edit.annotations[0].startPoint == CGPoint(x: 170, y: 225))
-        edit.performToolbarItem(.arrow)
-        edit.handleDrawingDrag(from: anchor, to: CGPoint(x: 109, y: 200), constrainAngle: true)
-        edit.endDrawing()
-        precondition(edit.annotations.last?.type == .arrow && edit.annotations.last?.endPoint == CGPoint(x: 109, y: 200))
-        print("PASS: Shift aligns lines while drawing or dragging either end, including at an edge, without changing arrows")
+        precondition(edit.annotations[0].endPoint == CGPoint(x: 170, y: 30))
+        edit.undoLastAnnotation()
+        edit.undoLastAnnotation()
+        precondition(edit.annotations[0].startPoint == anchor && edit.annotations[0].endPoint == far)
+        print("PASS: Shift alignment, free angle on release, either endpoint, edge clamping and undo for \(tool)")
     }
 
     @MainActor private static func checkExport(settings: SettingsService) async throws {
