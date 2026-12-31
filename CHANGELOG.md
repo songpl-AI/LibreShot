@@ -1,6 +1,6 @@
 # 更新日志 / Changelog
 
-## [1.3.37](https://github.com/songpl-AI/LibreShot/releases/tag/v1.3.37) — 待发布
+## [1.3.37](https://github.com/songpl-AI/LibreShot/releases/tag/v1.3.37) — 2027-01-01
 
 - 新增直线标注，颜色和粗细独立记忆。绘制直线、箭头或调整端点时，按住 Shift 可对齐到水平、垂直或 45°。
 - 短直线和短箭头更容易移动，拖住线身中段即可整体调整位置。
