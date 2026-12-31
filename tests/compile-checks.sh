@@ -30,9 +30,7 @@ xcrun swiftc "${task_flags[@]}" \
   LibreShot/LibreShot/Core/Storage/SettingsService.swift \
   LibreShot/LibreShot/Core/AppActivationPolicy.swift \
   LibreShot/LibreShot/Core/Hotkey/HotkeyService.swift \
-  LibreShot/LibreShot/Features/Settings/SettingsView.swift \
-  LibreShot/LibreShot/Features/Settings/SettingsWindowController.swift \
-  LibreShot/LibreShot/Features/Settings/ShortcutRecorder.swift \
+  LibreShot/LibreShot/Features/Settings/*.swift \
   "$@" -o "$task_output"
 xcrun swiftc -parse-as-library -O \
   LibreShot/LibreShot/Core/OCR/OCREngine.swift \

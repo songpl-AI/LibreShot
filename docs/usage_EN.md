@@ -14,7 +14,7 @@ Area capture defaults to Select/Move after selecting a region; change the defaul
 
 Left-click the menu bar scissors to start area capture by default; right-click opens the full menu. Change the left-click action in General settings. Fine dashed crosshair guides appear while selecting and can be disabled in Settings.
 
-Before selecting a region, the magnifier shows the sRGB color under the pointer. Press Shift to switch between RGB and HEX. Press `⌘C` to copy the color and exit. After selecting a region, use the toolbar’s corner-style button to change the whole capture. Saving, copying and pinning use the selected style. New installations use square corners. Updates keep your saved choice. Choose square or rounded corners in Settings → General → Screenshot Style. The toolbar changes only the current capture.
+Before selecting a region, the magnifier shows the sRGB color under the pointer. Press Shift to switch between RGB and HEX. Press `⌘C` to copy the color and exit. After selecting a region, use the toolbar’s corner-style button to change the whole capture. Saving, copying and pinning use the selected style. New installations use square corners. Updates keep your saved choice. Choose square or rounded corners in Settings → General → Default Screenshot Style. The toolbar changes only the current capture.
 
 After selecting an area, use the arrow keys to move the selection and its annotations by one physical pixel. Hold Shift to move ten pixels per step. Hold the arrow key to repeat. Text input, property controls, image translation and custom tool shortcuts take priority.
 
@@ -36,7 +36,7 @@ First-use and reset defaults are: stroke width 3, text size 24, number size 16, 
 
 ## Finish, copy and save
 
-Double-click a blank area inside the selection, press Return or click ✅ to finish. Auto Save is off for new users, so finishing copies only; upgrades preserve existing choices. Enabling it copies and saves on completion.
+Double-click a blank area inside the selection, press Return or click ✅ to finish. In General settings, choose Copy Only or Copy and Save. New users start with Copy Only. Upgrades preserve existing choices.
 
 - `⌘S` / Save always writes to the configured folder independently of Auto Save.
 - `⌘⇧S` / Save As opens a dialog starting in that folder, with a choice of name and location.
@@ -73,8 +73,10 @@ Screenshots, OCR and translation text are processed locally. Initial language-pa
 
 ## Settings
 
-Use the menu bar or `⌘,` while LibreShot is active. Configure save folder, Auto Save, launch at login, Dock icon, capture sound, capture corners, shortcuts, double-Option, double-click completion and Space behavior.
+Use the menu bar or `⌘,` while LibreShot is active. General groups saving and appearance, capture and pin behavior, and startup and display options. Hover over the save folder for its full path, or click Change to select another folder. The question marks open additional help.
 
 Under Shortcuts, click the keycaps next to a capture action and press a combination or a single function key (F1–F19). Esc cancels recording. Click × to clear a shortcut. If a key is taken, the row names the conflicting action and keeps your previous shortcut. The lower section controls double-click and Space behavior. Use the question mark for tips or follow the tool shortcuts link to the Toolbar tab.
 
-Toolbar settings show tools in order from left to right, then top to bottom. Drag a tool to reorder it. Select a tool to change its visibility, edit its shortcut or move it with the arrow buttons. Complete and Cancel always remain visible. Changes apply to the next capture. Hiding the default tool falls back to Select/Move. Restore Defaults resets visibility, order, the default tool and alignment. Hover a property slider to see its value and adjust it with the wheel.
+The Toolbar tab lets you choose the alignment and default tool. Click a visible icon in the preview to jump to its row. The list includes hidden tools. Drag rows to reorder them or right-click to move up or down. Edit shortcuts and visibility directly in each row. Complete and Cancel always remain visible. Hiding the default tool falls back to Select/Move. Layout changes apply to the next capture.
+
+The Restore Defaults menu asks for confirmation. Restoring the layout resets visibility, order, the default tool and alignment while preserving shortcuts. Restoring editor shortcuts also turns off the Space action and keeps your layout and global capture bindings.

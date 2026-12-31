@@ -187,7 +187,17 @@ struct Issue4RegressionChecks {
         }
         check(accumulator.process(frame: first)?.warning == nil, "returning to accepted content clears the warning")
         _ = accumulator.process(frame: settled)
-        check(try accumulator.renderFinalImage().size.height == 552, "retry after an unmatched frame preserves and completes the document")
+        check(accumulator.requiresRangeConfirmation, "returning to connected content cannot verify the missed range")
+        do {
+            _ = try accumulator.renderFinalImage()
+            check(false, "retry must not silently export a partial document")
+        } catch LongCaptureError.incompleteCapture {
+            check(true, "retry must not silently export a partial document")
+        }
+        let partial = try accumulator.renderFinalImage(allowUnverifiedRange: true)
+        let connected = partial.cgImage(forProposedRect: nil, context: nil, hints: nil)!
+        check(samePixels(connected, fixture(offset: 0, pattern: "rows", height: 552)),
+              "explicit partial export after retry preserves exactly 552 connected rows")
 
         if let path = ProcessInfo.processInfo.environment["LIBRESHOT_CAPTURE_FIXTURE"],
            let supplied = NSImage(contentsOfFile: path)?.cgImage(forProposedRect: nil, context: nil, hints: nil) {

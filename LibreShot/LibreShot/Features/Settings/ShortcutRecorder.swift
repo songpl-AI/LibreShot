@@ -29,6 +29,8 @@ struct ShortcutRecorder: View {
     var unmodifiedKeys: UnmodifiedShortcutKeys = .none
     var recordingWidth: CGFloat = 136
     var actionTitle = ""
+    var showAddLabel = true
+    var onBegin: (() -> Void)?
 
     @State private var isRecording = false
     @State private var rejectedKey = false
@@ -42,6 +44,7 @@ struct ShortcutRecorder: View {
         HStack(spacing: 6) {
             Button {
                 rejectedKey = false
+                if !isRecording { onBegin?() }
                 isRecording.toggle()
             } label: {
                 Group {
@@ -52,10 +55,13 @@ struct ShortcutRecorder: View {
                             .lineLimit(1).minimumScaleFactor(0.8)
                     } else if keyCode >= 0 {
                         ShortcutKeycaps(keys: ShortcutUtils.keycaps(for: keyCode, modifiers: modifiers))
-                    } else {
+                            .accessibilityHidden(true)
+                    } else if showAddLabel || isHovering {
                         Label("设置快捷键", systemImage: "plus")
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(Color.accentColor)
+                    } else {
+                        Text("未设置").font(.callout).foregroundStyle(.secondary)
                     }
                 }
                 .frame(width: recordingWidth, height: 30,
@@ -118,7 +124,7 @@ struct ShortcutRecorder: View {
 }
 
 /// Treat multi-character keys (F19, Enter) as single keycaps.
-private struct ShortcutKeycaps: View {
+struct ShortcutKeycaps: View {
     let keys: [String]
     @Environment(\.colorScheme) private var scheme
 
@@ -127,7 +133,6 @@ private struct ShortcutKeycaps: View {
             row(width: 25, spacing: 4, font: 13)
             row(width: 18, spacing: 2, font: 11)
         }
-        .accessibilityHidden(true)
     }
 
     private func row(width: CGFloat, spacing: CGFloat, font: CGFloat) -> some View {
