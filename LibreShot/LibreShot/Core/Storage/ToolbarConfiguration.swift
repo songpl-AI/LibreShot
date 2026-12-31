@@ -3,7 +3,7 @@ import CoreGraphics
 
 /// Stable identifiers shared by the settings page and screenshot toolbar.
 enum ToolbarItem: String, CaseIterable, Identifiable {
-    case select, pen, rectangle, arrow, ellipse, text, number, mosaic, blur
+    case select, pen, rectangle, arrow, line, ellipse, text, number, mosaic, blur
     case style, undo, cancel, pin, ocr, longCapture, complete, save, saveAs
     case translate, corners
 
@@ -12,7 +12,7 @@ enum ToolbarItem: String, CaseIterable, Identifiable {
 
     /// New installations and reset use this order; saved orders keep their positions.
     static let defaultOrder: [ToolbarItem] = [
-        .select, .pen, .rectangle, .ellipse, .arrow, .text, .number, .mosaic, .blur,
+        .select, .pen, .rectangle, .ellipse, .arrow, .line, .text, .number, .mosaic, .blur,
         .ocr, .translate, .undo, .pin, .corners, .save, .saveAs, .longCapture, .cancel, .complete
     ]
 
@@ -22,6 +22,7 @@ enum ToolbarItem: String, CaseIterable, Identifiable {
         case .pen: return "画笔"
         case .rectangle: return "矩形"
         case .arrow: return "箭头"
+        case .line: return "直线"
         case .ellipse: return "椭圆"
         case .text: return "文字"
         case .number: return "序号"
@@ -47,6 +48,7 @@ enum ToolbarItem: String, CaseIterable, Identifiable {
         case .pen: return AnnotationType.pen.iconName
         case .rectangle: return AnnotationType.rectangle.iconName
         case .arrow: return AnnotationType.arrow.iconName
+        case .line: return AnnotationType.line.iconName
         case .ellipse: return AnnotationType.ellipse.iconName
         case .text: return AnnotationType.text.iconName
         case .number: return AnnotationType.number.iconName
@@ -78,7 +80,11 @@ struct ToolbarConfiguration {
         self.hiddenItems = hiddenItems
         // Normalize once on load: discard unknown/duplicate IDs and append new tools.
         var seen = Set<ToolbarItem>()
-        let savedItems = itemOrder.compactMap(ToolbarItem.init(rawValue:))
+        var savedItems = itemOrder.compactMap(ToolbarItem.init(rawValue:))
+        // Place the new tool beside Arrow once. Respect subsequent custom placement.
+        if let arrow = savedItems.firstIndex(of: .arrow), !savedItems.contains(.line) {
+            savedItems.insert(.line, at: arrow + 1)
+        }
         orderedItems = (savedItems + ToolbarItem.defaultOrder).filter { $0 != .style && seen.insert($0).inserted }
     }
 
@@ -119,10 +125,15 @@ struct ToolbarLayout {
 
     let rows: [[ToolbarItem]]
     let size: CGSize
+    let horizontalSpacing: CGFloat
 
     init(items: [ToolbarItem], availableWidth: CGFloat) {
-        let columns = max(1, Int((availableWidth - Self.padding * 2 + Self.spacing)
-            / (Self.buttonSize + Self.spacing)))
+        // Keep full-size buttons on one row when tightening only the gaps is enough.
+        let spare = availableWidth - Self.padding * 2 - CGFloat(items.count) * Self.buttonSize
+        let gap = floor(spare / CGFloat(max(1, items.count - 1)))
+        horizontalSpacing = gap >= 1 ? min(gap, Self.spacing) : Self.spacing
+        let columns = max(1, Int((availableWidth - Self.padding * 2 + horizontalSpacing)
+            / (Self.buttonSize + horizontalSpacing)))
         let rowCount = max(1, (items.count + columns - 1) / columns)
         var nextIndex = 0
         rows = (0..<rowCount).map { row in
@@ -132,7 +143,7 @@ struct ToolbarLayout {
         }
         let columnCount = rows.map(\.count).max() ?? 0
         size = CGSize(
-            width: CGFloat(columnCount) * Self.buttonSize + CGFloat(max(0, columnCount - 1)) * Self.spacing + Self.padding * 2,
+            width: CGFloat(columnCount) * Self.buttonSize + CGFloat(max(0, columnCount - 1)) * horizontalSpacing + Self.padding * 2,
             height: CGFloat(rowCount) * Self.buttonSize + CGFloat(rowCount - 1) * Self.spacing + Self.padding * 2
         )
     }
@@ -169,8 +180,8 @@ struct ToolbarLayout {
         let width = min(tooltipSize.width, max(0, screenSize.width - margin * 2))
         var anchorX = toolbarCenter.x
         if let row = rows.first(where: { $0.contains(item) }), let column = row.firstIndex(of: item) {
-            let rowWidth = CGFloat(row.count) * Self.buttonSize + CGFloat(row.count - 1) * Self.spacing
-            anchorX = toolbarCenter.x - rowWidth / 2 + CGFloat(column) * (Self.buttonSize + Self.spacing) + Self.buttonSize / 2
+            let rowWidth = CGFloat(row.count) * Self.buttonSize + CGFloat(row.count - 1) * horizontalSpacing
+            anchorX = toolbarCenter.x - rowWidth / 2 + CGFloat(column) * (Self.buttonSize + horizontalSpacing) + Self.buttonSize / 2
         }
         let below = toolbarCenter.y + size.height / 2 + 6
         let above = toolbarCenter.y - size.height / 2 - 6 - tooltipSize.height

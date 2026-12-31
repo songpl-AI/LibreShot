@@ -5,6 +5,7 @@ enum AnnotationType: String, CaseIterable, Identifiable {
     case pen
     case rectangle
     case arrow
+    case line
     case ellipse
     case text
     case number
@@ -13,11 +14,14 @@ enum AnnotationType: String, CaseIterable, Identifiable {
 
     var id: String { self.rawValue }
 
+    var hasEndpointHandles: Bool { self == .line || self == .arrow }
+
     var iconName: String {
         switch self {
         case .pen: return "pencil"
         case .rectangle: return "square"
         case .arrow: return "arrow.up.right"
+        case .line: return "line.diagonal"
         case .ellipse: return "oval"
         case .text: return "textformat"
         case .number: return "1.circle"
@@ -161,12 +165,26 @@ struct AnnotationArrowGeometry {
 }
 
 extension Annotation {
+    enum Endpoint { case start, end }
+
+    func endpoint(at point: CGPoint) -> Endpoint? {
+        guard type.hasEndpointHandles else { return nil }
+        let start = hypot(point.x - startPoint.x, point.y - startPoint.y)
+        let end = hypot(point.x - endPoint.x, point.y - endPoint.y)
+        guard min(start, end) <= 8 else { return nil }
+        // The hit areas overlap on short segments. Prefer the closer handle.
+        return start <= end ? .start : .end
+    }
+
     // Points encode brush geometry; empty points retain rectangular effects.
     var isEffectBrush: Bool { (type == .mosaic || type == .blur) && !points.isEmpty }
 
     /// Bounds of the whole annotation, including intermediate freehand points.
     var selectionBounds: CGRect {
         if type == .text { return textBoundingRect }
+        if type == .line {
+            return CGRect(from: startPoint, to: endPoint).insetBy(dx: -lineWidth / 2, dy: -lineWidth / 2)
+        }
         if type == .arrow {
             return arrowGeometry.shaft.boundingBoxOfPath.union(arrowGeometry.head.boundingBoxOfPath)
                 .insetBy(dx: -lineWidth / 2, dy: -lineWidth / 2)
@@ -207,6 +225,13 @@ extension Annotation {
         AnnotationArrowGeometry(start: startPoint, end: endPoint, lineWidth: lineWidth)
     }
 
+    var linePath: CGPath {
+        let path = CGMutablePath()
+        path.move(to: startPoint)
+        path.addLine(to: endPoint)
+        return path
+    }
+
     var rectanglePath: CGPath {
         let rect = CGRect(from: startPoint, to: endPoint)
         let radius = min(max(0, rectangleCornerRadius ?? 0), min(rect.width, rect.height) / 2)
@@ -243,6 +268,8 @@ extension Annotation {
             path.addPath(rectanglePath)
         case .ellipse:
             path.addEllipse(in: rect)
+        case .line:
+            path.addPath(linePath)
         case .arrow:
             let arrow = arrowGeometry
             if arrow.head.contains(point) { return true }

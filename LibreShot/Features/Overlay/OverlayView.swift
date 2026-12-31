@@ -10,6 +10,10 @@ struct OverlayView: View {
     @State private var guidePoint: CGPoint?
     @State private var movingBlankCanvas = false
 
+    private var shiftPressed: Bool {
+        (NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags).contains(.shift)
+    }
+
     var body: some View {
         GeometryReader { geometry in
             ZStack {
@@ -72,10 +76,10 @@ struct OverlayView: View {
                                 let haloRect = rect.insetBy(dx: -5, dy: -5)
                                 let haloPath = annotation.type == .text
                                     ? Path(roundedRect: haloRect, cornerRadius: 4) : Path(haloRect)
-                                if annotation.isEffectBrush || ![AnnotationType.rectangle, .ellipse, .arrow, .mosaic, .blur].contains(annotation.type) {
+                                if annotation.isEffectBrush || [.pen, .text, .number].contains(annotation.type) {
                                     context.stroke(haloPath, with: .color(.blue.opacity(annotation.type == .text ? 0.85 : 0.5)), lineWidth: annotation.type == .text ? 1.5 : 2)
                                 }
-                                if annotation.type == .arrow {
+                                if annotation.type.hasEndpointHandles {
                                     for point in [annotation.startPoint, annotation.endPoint] {
                                         let circle = Path(ellipseIn: CGRect(x: point.x - 4, y: point.y - 4, width: 8, height: 8))
                                         context.fill(circle, with: .color(.blue))
@@ -248,6 +252,7 @@ struct OverlayView: View {
                 DragGesture(minimumDistance: 0, coordinateSpace: .named("overlay"))
                     .onChanged { value in
                         guard viewModel.captureMode != .longScreenshot || viewModel.previewImage != nil else { return }
+                        let constrainAngle = shiftPressed
                         if viewModel.state == .idle || viewModel.state == .selecting { guidePoint = value.location }
                         if let onBlankCanvasDrag, movingBlankCanvas || viewModel.canMoveBlankCanvas(at: value.startLocation) {
                             movingBlankCanvas = true
@@ -268,10 +273,10 @@ struct OverlayView: View {
                         }
                         if viewModel.handleTextResizeDrag(from: value.startLocation, to: value.location) { return }
                         if viewModel.handleSelectedShapeDrag(from: value.startLocation, to: value.location,
-                                                             within: geometry.frame(in: .named("overlay"))) {
+                                                             within: geometry.frame(in: .named("overlay")), constrainAngle: constrainAngle) {
                             return
                         }
-                        if viewModel.handleAnnotationPressChanged(from: value.startLocation, to: value.location) {
+                        if viewModel.handleAnnotationPressChanged(from: value.startLocation, to: value.location, constrainAngle: constrainAngle) {
                             return
                         }
                         if viewModel.canToggleTranslationPreview(from: value.startLocation, to: value.location) {
@@ -297,19 +302,21 @@ struct OverlayView: View {
                                 let bounds = geometry.frame(in: .named("overlay"))
                                 if viewModel.state == .editing {
                                     viewModel.startDrawing(at: value.startLocation)
-                                    _ = viewModel.handleSelectedShapeDrag(from: value.startLocation, to: value.location, within: bounds)
+                                    _ = viewModel.handleSelectedShapeDrag(from: value.startLocation, to: value.location,
+                                                                          within: bounds, constrainAngle: constrainAngle)
                                 }
                                 return
                             }
                             
                             // 3. Drawing Logic
                             if viewModel.state == .editing, viewModel.selectedTool != nil {
-                                viewModel.handleDrawingDrag(from: value.startLocation, to: value.location)
+                                viewModel.handleDrawingDrag(from: value.startLocation, to: value.location, constrainAngle: constrainAngle)
                             }
                         }
                     }
                     .onEnded { value in
                         guard viewModel.captureMode != .longScreenshot || viewModel.previewImage != nil else { return }
+                        let constrainAngle = shiftPressed
                         if movingBlankCanvas {
                             movingBlankCanvas = false
                             onBlankCanvasDrag?(value.translation, true)
@@ -344,11 +351,11 @@ struct OverlayView: View {
                             }
                             if viewModel.isTransformingShape {
                                 viewModel.handleSelectedShapeDrag(from: value.startLocation, to: value.location,
-                                                                  within: geometry.frame(in: .named("overlay")))
+                                                                  within: geometry.frame(in: .named("overlay")), constrainAngle: constrainAngle)
                                 viewModel.endSelectedShapeDrag()
                                 return
                             }
-                            if viewModel.handleAnnotationPressEnded(from: value.startLocation, to: value.location) {
+                            if viewModel.handleAnnotationPressEnded(from: value.startLocation, to: value.location, constrainAngle: constrainAngle) {
                                 return
                             }
                             if viewModel.canToggleTranslationPreview(from: value.startLocation, to: value.location) {
@@ -382,7 +389,7 @@ struct OverlayView: View {
                             }
                             // Drawing Mode
                             else if viewModel.state == .editing {
-                                viewModel.updateDrawing(to: value.location)
+                                viewModel.updateDrawing(to: value.location, constrainAngle: constrainAngle)
                                 viewModel.endDrawing()
                             }
                         }
@@ -457,6 +464,10 @@ struct OverlayView: View {
             }
         case .rectangle:
             path.addPath(Path(annotation.rectanglePath))
+        case .line:
+            context.stroke(Path(annotation.linePath), with: .color(annotation.color),
+                           style: StrokeStyle(lineWidth: annotation.lineWidth, lineCap: .round))
+            return
         case .arrow:
             let arrow = annotation.arrowGeometry
             context.stroke(Path(arrow.shaft), with: .color(annotation.color),

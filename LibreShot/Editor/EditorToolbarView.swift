@@ -12,7 +12,7 @@ struct EditorToolbarView: View {
     var body: some View {
         VStack(spacing: ToolbarLayout.spacing) {
             ForEach(layout.rows.indices, id: \.self) { row in
-                HStack(spacing: ToolbarLayout.spacing) {
+                HStack(spacing: layout.horizontalSpacing) {
                     ForEach(layout.rows[row]) { item in
                         toolbarButton(item)
                     }
@@ -116,6 +116,7 @@ struct EditorToolbarView: View {
             label = settings.autoSaveEnabled ? "完成：复制并自动保存" : "完成：复制到剪贴板"
         case .save: label = "保存到预设目录"
         case .pin: label = "贴图到屏幕：在截图位置显示，可滚轮缩放"
+        case .line: label = "直线（按住 Shift 画水平线、垂直线或 45° 斜线）"
         case .corners: label = viewModel.useRoundedCorners ? "当前是圆角，切换为直角" : "当前是直角，切换为圆角"
         case .mosaic: label = "马赛克"
         case .blur: label = "模糊"
@@ -211,7 +212,7 @@ struct ToolPropertyBarView: View {
         var controls: [Control]
         switch tool {
         case .rectangle: controls = [.color, .width, .corner]
-        case .pen, .ellipse, .arrow: controls = [.color, .width]
+        case .pen, .ellipse, .arrow, .line: controls = [.color, .width]
         case .text: controls = [.color, .font]
         case .number: controls = [.numberStyle, .color, .font, .details]
         case .mosaic, .blur:

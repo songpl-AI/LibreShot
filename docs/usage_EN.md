@@ -26,6 +26,7 @@ In Select/Move mode, drag blank space inside the capture region to move the enti
 
 First-use and reset defaults are: stroke width 3, text size 24, number size 16, rectangle corner radius 8, mosaic grain 16, blur intensity 12 and effect brush width 20. Saved custom choices still take precedence. Older rectangles without a corner setting retain square corners until reset applies radius 8.
 
+- **Line** appears next to Arrow by default. Drag to draw, drag the stroke to move it, or drag either endpoint to resize and rotate it. Hold Shift while drawing or adjusting an endpoint to snap to horizontal, vertical or 45° angles. Line remembers its own color and width.
 - **Rectangle, ellipse, arrow and pen**: Drag on empty space to draw. Set rectangle corner radius with a slider or exact input (0–128); 0 means square corners. The effective radius never exceeds half the shorter side.
 - **Select and adjust**: In Select/Move mode, press and drag a rectangle or ellipse (interior or outline) to move it immediately. With another tool active, press an outline showing the hand cursor to move it without a preliminary click; the interior stays a drawing area. Clicking still selects; handles resize and arrow endpoints adjust. Delete/Backspace removes the selection; `⌘Z` undoes. Select/Move or clicking the active tool again returns to selection mode.
 - **Text**: Choose Text, click the image and type inline. Return inserts a line break; click empty space to commit. Resize selected text with its bottom-right handle.

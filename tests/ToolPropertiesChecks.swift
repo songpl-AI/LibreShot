@@ -58,7 +58,7 @@ struct ToolPropertiesChecks {
         vm.selectionRect = CGRect(x: 0, y: 0, width: 500, height: 400)
         require(settings.editorShortcuts["style"] == nil, "Retired gear shortcut does not reserve a key")
         require(!vm.visibleToolbarItems.contains(.style), "Legacy gear entry is retired")
-        require(Array(vm.visibleToolbarItems.prefix(4)) == [.cancel, .arrow, .complete, .select], "Upgrade retains remaining custom order")
+        require(Array(vm.visibleToolbarItems.prefix(5)) == [.cancel, .arrow, .line, .complete, .select], "Upgrade inserts line next to arrow and retains existing order")
         require(vm.propertyTool == nil, "No properties without a tool or selected object")
         vm.selectTool(.rectangle)
         vm.setColor(.blue)
@@ -130,7 +130,7 @@ struct ToolPropertiesChecks {
         require(second.currentToolStyle.lineWidth == 20, "Invalid values are bounded")
         for width: CGFloat in [220, 400, 900] {
             let screen = CGSize(width: width, height: 700)
-            for tool in [AnnotationType.rectangle, .arrow, .text, .number, .mosaic, .blur] {
+            for tool in [AnnotationType.rectangle, .arrow, .line, .text, .number, .mosaic, .blur] {
                 second.selectTool(tool)
                 let propertySize = ToolPropertyBarView.size(for: second, availableWidth: width - 20)
                 require(propertySize.width <= width - 20 && propertySize.height > 0, "Automatic property bar fits narrow widths")
@@ -239,7 +239,7 @@ struct ToolPropertiesChecks {
                         second.toolPropertyDetailsExpanded = false
                     }
                 }
-                for tool in [AnnotationType.pen, .ellipse, .arrow, .text, .mosaic, .blur] {
+                for tool in [AnnotationType.pen, .ellipse, .arrow, .line, .text, .mosaic, .blur] {
                     second.selectTool(tool)
                     try render(width, name: "\(tool.rawValue)-\(Int(width))")
                 }
@@ -421,7 +421,7 @@ struct ToolPropertiesChecks {
         let compact = ToolPropertyBarView.size(for: model, availableWidth: 640)
         model.toolPropertyDetailsExpanded = true
         require(ToolPropertyBarView.size(for: model, availableWidth: 640).height == compact.height + 61, "Detailed number colors reserve their own hit area")
-        for tool in [AnnotationType.rectangle, .ellipse, .arrow, .pen, .text, .number, .mosaic, .blur] {
+        for tool in [AnnotationType.rectangle, .ellipse, .arrow, .line, .pen, .text, .number, .mosaic, .blur] {
             model.selectTool(tool)
             for width: CGFloat in [200, 400, 640] {
                 let rows = ToolPropertyBarView.rows(for: model, availableWidth: width)

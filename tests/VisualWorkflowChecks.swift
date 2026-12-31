@@ -3,9 +3,11 @@ import AppKit
 @main
 struct VisualWorkflowChecks {
     @MainActor static func main() async throws {
-        let layout = ToolbarLayout(items: ToolbarItem.defaultOrder, availableWidth: 660)
-        precondition(layout.rows == [ToolbarItem.defaultOrder] && layout.size.height == 42 && layout.size.width == 636,
-                     "Default actions should fit on a single desktop-width row")
+        for (available, expected): (CGFloat, CGFloat) in [(636, 631), (660, 650), (720, 669)] {
+            let layout = ToolbarLayout(items: ToolbarItem.defaultOrder, availableWidth: available)
+            precondition(layout.rows == [ToolbarItem.defaultOrder] && layout.size == CGSize(width: expected, height: 42),
+                         "Adding Line must preserve the previous single-row fit and full button sizes")
+        }
         print("PASS: default screenshot toolbar fits one row without a More menu")
         for width: CGFloat in [220, 300, 460, 620, 660, 1440] {
             let compact = ToolbarLayout(items: ToolbarItem.allCases, availableWidth: width)

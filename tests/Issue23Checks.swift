@@ -96,8 +96,8 @@ import SwiftUI
         model.state = .longCaptureReady
         check(model.canMoveSelection(from: CGPoint(x: 100, y: 240)), "long capture ready supports border movement")
 
-        let expected: [ToolbarItem] = [.select, .pen, .rectangle, .ellipse, .arrow, .text, .number, .mosaic, .blur,
-                                     .ocr, .translate, .undo, .pin, .save, .saveAs, .longCapture, .cancel, .complete]
+        let expected: [ToolbarItem] = [.select, .pen, .rectangle, .ellipse, .arrow, .line, .text, .number, .mosaic, .blur,
+                                     .ocr, .translate, .undo, .pin, .corners, .save, .saveAs, .longCapture, .cancel, .complete]
         check(ToolbarConfiguration().orderedItems == expected && Set(expected) == Set(ToolbarItem.allCases.filter { $0 != .style }),
               "factory tool order matches the current toolbar and includes every tool")
         let saved = ToolbarItem.allCases.filter { $0 != .style }.reversed().map(\.rawValue)

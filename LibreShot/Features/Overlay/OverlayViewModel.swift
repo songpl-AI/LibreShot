@@ -385,11 +385,7 @@ class OverlayViewModel: ObservableObject {
             hitsHandle($0.position(in: rect), tolerance: 8)
         }) { return false }
         if selectedMoveRect?.contains(point) == true || (canMoveSelection(from: point) && isSelectionMoveBorder(point)) { return false }
-        if let arrow = annotations.first(where: { $0.id == selectedAnnotationID && $0.type == .arrow }),
-           [arrow.startPoint, arrow.endPoint].contains(where: { hypot(point.x - $0.x, point.y - $0.y) <= 8 }) {
-            return false
-        }
-        return true
+        return annotations.first(where: { $0.id == selectedAnnotationID })?.endpoint(at: point) == nil
     }
 
     func canMoveBlankCanvas(at point: CGPoint) -> Bool {
@@ -757,7 +753,7 @@ class OverlayViewModel: ObservableObject {
     /// Decide once at pointer-down. Wait for pointer-up before stealing a drawing
     /// gesture; moving away and back remains a drag, never a click.
     @discardableResult
-    func handleAnnotationPressChanged(from start: CGPoint, to point: CGPoint) -> Bool {
+    func handleAnnotationPressChanged(from start: CGPoint, to point: CGPoint, constrainAngle: Bool = false) -> Bool {
         if annotationPress == nil {
             let canSelect = state == .editing && selectedTool != nil && !isEditingText && !isDrawingEffectBrush
                 && currentAnnotation == nil && activeSelectionHandle == nil && selectionRect.contains(start)
@@ -780,23 +776,23 @@ class OverlayViewModel: ObservableObject {
                 _ = handleSelectedShapeDrag(from: start, to: point, within: selectionRect)
             } else if press.tool != .text, press.tool != .number {
                 if !hasDrawingGesture { startDrawing(at: start) }
-                updateDrawing(to: point)
+                updateDrawing(to: point, constrainAngle: constrainAngle)
             }
         }
         return true
     }
 
     @discardableResult
-    func handleAnnotationPressEnded(from start: CGPoint, to point: CGPoint) -> Bool {
+    func handleAnnotationPressEnded(from start: CGPoint, to point: CGPoint, constrainAngle: Bool = false) -> Bool {
         guard let press = annotationPress, let id = press.candidate else { return false }
         let dragged = press.dragged || hypot(point.x - start.x, point.y - start.y) >= annotationClickTolerance
         if dragged {
             if isTransformingShape {
-                _ = handleSelectedShapeDrag(from: start, to: point, within: selectionRect)
+                _ = handleSelectedShapeDrag(from: start, to: point, within: selectionRect, constrainAngle: constrainAngle)
                 endSelectedShapeDrag()
             } else if press.tool != .text, press.tool != .number {
                 if !hasDrawingGesture { startDrawing(at: start) }
-                updateDrawing(to: point)
+                updateDrawing(to: point, constrainAngle: constrainAngle)
                 endDrawing()
             }
         } else if state == .editing, selectionRect.contains(point), annotations.contains(where: { $0.id == id }) {
@@ -814,7 +810,7 @@ class OverlayViewModel: ObservableObject {
         let annotation: Annotation
         let start: CGPoint
         let handle: SelectionHandle?
-        var arrowEndpoint: Bool? = nil
+        let endpoint: Annotation.Endpoint?
         var moved = false
     }
     private var shapeDrag: ShapeDrag?
@@ -836,7 +832,8 @@ class OverlayViewModel: ObservableObject {
     /// After a shape is selected, its empty interior can move it. Visible content
     /// from another annotation still takes precedence, and crop handles run first.
     @discardableResult
-    func handleSelectedShapeDrag(from start: CGPoint, to point: CGPoint, within bounds: CGRect) -> Bool {
+    func handleSelectedShapeDrag(from start: CGPoint, to point: CGPoint, within bounds: CGRect,
+                                 constrainAngle: Bool = false) -> Bool {
         if shapeDrag == nil {
             guard state == .editing, !isEditingText, !isMovingSelection, !isResizingText,
                   activeSelectionHandle == nil else { return false }
@@ -857,28 +854,28 @@ class OverlayViewModel: ObservableObject {
                 let a = $0.position(in: rect), b = $1.position(in: rect)
                 return hypot(start.x - a.x, start.y - a.y) < hypot(start.x - b.x, start.y - b.y)
             }
-            let arrowEndpoint: Bool?
-            if annotation.type == .arrow, hypot(start.x - annotation.startPoint.x, start.y - annotation.startPoint.y) <= 8 { arrowEndpoint = true }
-            else if annotation.type == .arrow, hypot(start.x - annotation.endPoint.x, start.y - annotation.endPoint.y) <= 8 { arrowEndpoint = false }
-            else { arrowEndpoint = nil }
-            if handle == nil && arrowEndpoint == nil {
+            let endpoint = annotation.endpoint(at: start)
+            if handle == nil && endpoint == nil {
                 let hit = hitTest(at: start)
                 guard hit == annotation.id || (hit == nil && selectedMoveRect?.contains(start) == true) else { return false }
                 if [.text, .number].contains(annotation.type), hypot(point.x - start.x, point.y - start.y) < 5 { return false }
             }
-            shapeDrag = ShapeDrag(annotation: annotation, start: start, handle: handle, arrowEndpoint: arrowEndpoint)
+            shapeDrag = ShapeDrag(annotation: annotation, start: start, handle: handle, endpoint: endpoint)
         }
         guard var drag = shapeDrag, let index = annotations.firstIndex(where: { $0.id == drag.annotation.id }) else { return false }
         drag.moved = drag.moved || hypot(point.x - drag.start.x, point.y - drag.start.y) >= annotationClickTolerance
         shapeDrag = drag
         guard drag.moved else { return true }
-        if let tail = drag.arrowEndpoint {
-            let originalPoint = tail ? drag.annotation.startPoint : drag.annotation.endPoint
-            let endpoint = clampPoint(CGPoint(x: originalPoint.x + point.x - drag.start.x,
-                                             y: originalPoint.y + point.y - drag.start.y), to: bounds)
-            let opposite = tail ? drag.annotation.endPoint : drag.annotation.startPoint
-            if hypot(endpoint.x - opposite.x, endpoint.y - opposite.y) >= 5 {
-                if tail { annotations[index].startPoint = endpoint }
+        if let handle = drag.endpoint {
+            let originalPoint = handle == .start ? drag.annotation.startPoint : drag.annotation.endPoint
+            let opposite = handle == .start ? drag.annotation.endPoint : drag.annotation.startPoint
+            let target = CGPoint(x: originalPoint.x + point.x - drag.start.x,
+                                 y: originalPoint.y + point.y - drag.start.y)
+            let endpoint = constrainAngle && drag.annotation.type == .line
+                ? alignedLinePoint(from: opposite, to: target, within: bounds)
+                : clampPoint(target, to: bounds)
+            if hypot(endpoint.x - opposite.x, endpoint.y - opposite.y) >= annotationClickTolerance {
+                if handle == .start { annotations[index].startPoint = endpoint }
                 else { annotations[index].endPoint = endpoint }
             }
             return true
@@ -995,7 +992,7 @@ class OverlayViewModel: ObservableObject {
             annotation.mosaicBlockSize = selectedMosaicBlockSize
             annotation.blurRadius = selectedBlurRadius
         }
-        if [.rectangle, .ellipse, .arrow, .mosaic, .pen, .blur].contains(tool) {
+        if [.rectangle, .ellipse, .arrow, .line, .mosaic, .pen, .blur].contains(tool) {
             pendingDrawing = annotation
             currentAnnotation = nil
         } else {
@@ -1006,12 +1003,38 @@ class OverlayViewModel: ObservableObject {
         selectedAnnotationID = nil
     }
     
-    func updateDrawing(to point: CGPoint) {
+    /// Project onto the nearest 45-degree direction. Shorten both legs together at an edge.
+    private func alignedLinePoint(from start: CGPoint, to point: CGPoint, within bounds: CGRect) -> CGPoint {
+        // A line moved partly off the canvas can have its fixed endpoint outside.
+        let bounds = bounds.union(CGRect(origin: start, size: .zero))
+        let dx = point.x - start.x, dy = point.y - start.y
+        let threshold = tan(CGFloat.pi / 8)
+        if abs(dy) <= abs(dx) * threshold {
+            return clampPoint(CGPoint(x: point.x, y: start.y), to: bounds)
+        }
+        if abs(dx) <= abs(dy) * threshold {
+            return clampPoint(CGPoint(x: start.x, y: point.y), to: bounds)
+        }
+        let leg = min((abs(dx) + abs(dy)) / 2,
+                      dx < 0 ? start.x - bounds.minX : bounds.maxX - start.x,
+                      dy < 0 ? start.y - bounds.minY : bounds.maxY - start.y)
+        return CGPoint(x: start.x + (dx < 0 ? -leg : leg), y: start.y + (dy < 0 ? -leg : leg))
+    }
+
+    func updateDrawing(to point: CGPoint, constrainAngle: Bool = false) {
         if selectedTool == nil, selectedAnnotationID != nil { return }
 
         guard state == .editing, var annotation = currentAnnotation ?? pendingDrawing else { return }
         
-        let nextPoint = (annotation.type == .mosaic || annotation.type == .blur) ? clampPoint(point, to: selectionRect) : point
+        let nextPoint: CGPoint
+        switch annotation.type {
+        case .line where constrainAngle:
+            nextPoint = alignedLinePoint(from: annotation.startPoint, to: point, within: selectionRect)
+        case .mosaic, .blur:
+            nextPoint = clampPoint(point, to: selectionRect)
+        default:
+            nextPoint = point
+        }
         annotation.endPoint = nextPoint
         if annotation.type == .pen || annotation.isEffectBrush {
             if annotation.points.last != nextPoint { annotation.points.append(nextPoint) }
@@ -1024,7 +1047,7 @@ class OverlayViewModel: ObservableObject {
         } else {
             switch annotation.type {
             case .rectangle, .ellipse, .mosaic, .blur: valid = rect.width >= 3 && rect.height >= 3 && distance >= 5
-            case .arrow: valid = distance >= 5
+            case .arrow, .line: valid = distance >= annotationClickTolerance
             default: valid = true
             }
         }
@@ -1033,9 +1056,9 @@ class OverlayViewModel: ObservableObject {
     }
 
     /// Preserve the pointer-down location, even if SwiftUI's first callback has moved.
-    func handleDrawingDrag(from start: CGPoint, to point: CGPoint) {
+    func handleDrawingDrag(from start: CGPoint, to point: CGPoint, constrainAngle: Bool = false) {
         if !hasDrawingGesture { startDrawing(at: start) }
-        updateDrawing(to: point)
+        updateDrawing(to: point, constrainAngle: constrainAngle)
     }
 
     func moveSelectedAnnotation(offset: CGSize) {
@@ -1423,7 +1446,7 @@ class OverlayViewModel: ObservableObject {
         return nil
     }
 
-    /// Resize handles and arrow endpoints of the selected shape outrank a new
+    /// Resize handles and endpoints of the selected shape outrank a new
     /// grab target, so a press near them still resizes or moves the endpoint.
     private func isPressOnSelectedShapeControl(_ point: CGPoint) -> Bool {
         guard let selected = annotations.first(where: { $0.id == selectedAnnotationID }) else { return false }
@@ -1433,11 +1456,7 @@ class OverlayViewModel: ObservableObject {
                 return abs(point.x - position.x) <= 8 && abs(point.y - position.y) <= 8
             }) { return true }
         }
-        if selected.type == .arrow,
-           [selected.startPoint, selected.endPoint].contains(where: { hypot(point.x - $0.x, point.y - $0.y) <= 8 }) {
-            return true
-        }
-        return false
+        return selected.endpoint(at: point) != nil
     }
 
     private func clampPoint(_ point: CGPoint, to rect: CGRect) -> CGPoint {
@@ -1474,7 +1493,7 @@ class OverlayViewModel: ObservableObject {
         if let handle = selectedTextResizeHandle, abs(point.x - handle.x) <= 8, abs(point.y - handle.y) <= 8 { return .diagonalDown }
         if let rect = selectedShapeRect, let handle = nearest(rect, tolerance: 8) { return style(handle) }
         if let a = annotations.first(where: { $0.id == selectedAnnotationID }), a.type != .pen {
-            if a.type == .arrow, [a.startPoint, a.endPoint].contains(where: { hypot(point.x - $0.x, point.y - $0.y) <= 8 }) { return .move }
+            if a.endpoint(at: point) != nil { return .move }
             let hit = hitTest(at: point)
             if hit == a.id || (hit == nil && selectedMoveRect?.contains(point) == true) { return .move }
         }
@@ -1566,7 +1585,7 @@ class OverlayViewModel: ObservableObject {
             if updated.isEffectBrush { updated.lineWidth = style.brushWidth }
         } else {
             updated.color = style.color
-            if [.pen, .rectangle, .ellipse, .arrow].contains(tool) { updated.lineWidth = style.lineWidth }
+            if [.pen, .rectangle, .ellipse, .arrow, .line].contains(tool) { updated.lineWidth = style.lineWidth }
             if tool == .text || tool == .number { updated.fontSize = style.fontSize }
             if tool == .rectangle { updated.rectangleCornerRadius = style.rectangleCornerRadius }
             if tool == .number {
@@ -1717,8 +1736,7 @@ class OverlayViewModel: ObservableObject {
         // Annotation controls and the eight crop handles retain priority.
         if let handle = selectedTextResizeHandle,
            abs(point.x - handle.x) <= 8 && abs(point.y - handle.y) <= 8 { return false }
-        if let arrow = annotations.first(where: { $0.id == selectedAnnotationID && $0.type == .arrow }),
-           [arrow.startPoint, arrow.endPoint].contains(where: { hypot(point.x - $0.x, point.y - $0.y) <= 8 }) { return false }
+        if annotations.first(where: { $0.id == selectedAnnotationID })?.endpoint(at: point) != nil { return false }
         return !SelectionHandle.allCases.contains { handle in
             let position = handle.position(in: selectionRect)
             return abs(point.x - position.x) <= 10 && abs(point.y - position.y) <= 10

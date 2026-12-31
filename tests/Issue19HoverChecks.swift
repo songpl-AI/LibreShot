@@ -17,14 +17,14 @@ import SwiftUI
             print("\(value ? "PASS" : "FAIL"): \(label)")
         }
         let border = CGPoint(x:100,y:160)
-        for type in [AnnotationType.rectangle,.ellipse,.arrow,.text,.number,.pen,.mosaic,.blur] {
+        for type in [AnnotationType.rectangle,.ellipse,.arrow,.line,.text,.number,.pen,.mosaic,.blur] {
             var a = Annotation(type:type,color:.red)
             a.startPoint = CGPoint(x:100,y:100); a.endPoint = CGPoint(x:260,y:220)
             a.text = "选择已有文字"
             let point:CGPoint
             switch type {
             case .rectangle,.ellipse: point = border
-            case .arrow: point = CGPoint(x:180,y:160)
+            case .arrow,.line: point = CGPoint(x:180,y:160)
             case .text: point = CGPoint(x:110,y:110)
             case .number: point = a.startPoint
             case .pen: a.points = [CGPoint(x:100,y:160),CGPoint(x:260,y:160)]; point = CGPoint(x:180,y:160)

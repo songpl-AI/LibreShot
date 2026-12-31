@@ -40,7 +40,7 @@ struct Issue9RegressionChecks {
             check(rounded ? corner.redComponent < 0.85 : corner.redComponent > 0.9,
                   "selection preview reflects \(rounded ? "rounded" : "square") output corners")
         }
-        for tool in [AnnotationType.rectangle, .ellipse, .arrow, .mosaic] {
+        for tool in [AnnotationType.rectangle, .ellipse, .arrow, .line, .mosaic] {
             let vm = model()
             vm.selectedTool = tool
             vm.startDrawing(at: CGPoint(x: 90, y: 90))
@@ -73,10 +73,11 @@ struct Issue9RegressionChecks {
             }
         } }
         check(blueMaxX >= 200 && blueMaxY >= 160, "closed freehand selection outline encloses every intermediate stroke point")
-        _ = penSelection.handleSelectedShapeDrag(from: CGPoint(x: 140, y: 120), to: CGPoint(x: 160, y: 135), within: penSelection.selectionRect)
+        // Since 1.3.24 a finished pen stroke stays fixed, even with a stale selection ID.
+        let grabbedPen = penSelection.handleSelectedShapeDrag(from: CGPoint(x: 140, y: 120), to: CGPoint(x: 160, y: 135), within: penSelection.selectionRect)
         penSelection.endSelectedShapeDrag()
-        check(penSelection.annotations[0].points == loop.points.map { CGPoint(x: $0.x + 20, y: $0.y + 15) },
-              "dragging the selected freehand bounding-box interior moves the whole stroke")
+        check(!grabbedPen && penSelection.annotations == [loop],
+              "dragging inside a closed pen stroke never moves committed ink")
         penSelection.undoLastAnnotation()
         penSelection.annotations = [loop]; penSelection.selectedAnnotationID = loop.id
         _ = penSelection.handleSelectedShapeDrag(from: loop.points[0], to: CGPoint(x: 82, y: 81), within: penSelection.selectionRect)
@@ -100,8 +101,9 @@ struct Issue9RegressionChecks {
         _ = penJitter.handleSelectedShapeDrag(from: CGPoint(x: 140, y: 120), to: CGPoint(x: 140, y: 120), within: penJitter.selectionRect)
         penJitter.endSelectedShapeDrag()
         check(penJitter.annotations == [drawnLoop], "moving away and back restores the exact freehand points")
-        check(penJitter.cursorStyle(at: CGPoint(x: 140, y: 120)) == .move,
-              "freehand selection interior has the same move feedback as its visible stroke")
+        check(penJitter.cursorStyle(at: CGPoint(x: 140, y: 120)) == .crosshair &&
+              penJitter.cursorStyle(at: drawnLoop.startPoint) == .crosshair,
+              "freehand interior and visible ink both allow drawing the next stroke")
         continuous.selectedTool = .rectangle
         continuous.startDrawing(at: CGPoint(x: 80, y: 80))
         continuous.updateDrawing(to: CGPoint(x: 140, y: 120))

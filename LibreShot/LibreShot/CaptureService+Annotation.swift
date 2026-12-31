@@ -35,6 +35,8 @@ extension CaptureService {
 
     private func annotationIntersectsCrop(_ annotation: Annotation, cropRect: CGRect) -> Bool {
         switch annotation.type {
+        case .line:
+            return annotation.selectionBounds.intersects(cropRect)
         case .rectangle, .ellipse, .text, .number:
             let rect: CGRect
             if annotation.type == .text {
@@ -126,6 +128,8 @@ extension CaptureService {
                 }
             case .rectangle:
                 path.addPath(annotation.rectanglePath)
+            case .line:
+                path.addPath(annotation.linePath)
             case .arrow:
                 let arrow = annotation.arrowGeometry
                 context.addPath(arrow.shaft); context.strokePath()

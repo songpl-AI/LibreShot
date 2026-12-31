@@ -38,7 +38,10 @@ enum ImageTranslationChecks {
             OCRTextRegion(id: 20, text: "Table cell", bounds: CGRect(x: 0.55, y: 0.08, width: 0.4, height: 0.16), confidence: 0.99),
             OCRTextRegion(id: 30, text: "Dark background", bounds: CGRect(x: 0.06, y: 0.65, width: 0.88, height: 0.18), confidence: 0.99)
         ]
-        let translated = zip(source, ["Translated text", "表格译文", "深色背景翻译"]).map {
+        // Vision can misread the final d in "Translated" on this mixed-language fixture.
+        // Keep the full-word and position assertions independent of that recognition error.
+        let english = "Translation"
+        let translated = zip(source, [english, "表格译文", "深色背景翻译"]).map {
             TranslatedImageRegion(source: $0.0, translation: $0.1)
         }
         let result = try ImageTranslationRenderer.render(image: cg, regions: translated, scale: 2)
@@ -52,7 +55,7 @@ enum ImageTranslationChecks {
         precondition(output.colorAt(x: 5, y: 700)!.redComponent < 0.2)
         let outputImage = NSImage(cgImage: result.image, size: image.size)
         let recognized = try await OCRService.shared.recognizeRegions(from: outputImage)
-        precondition(recognized.contains { $0.text.contains("Translated") && $0.bounds.midY < 0.3 })
+        precondition(recognized.contains { $0.text == english && $0.bounds.midY < 0.3 })
         precondition(!recognized.contains { $0.text.contains("Source") || $0.text.contains("Table cell") || $0.text.contains("Dark background") })
         precondition(recognized.contains { $0.bounds.midY > 0.6 }, "Bottom translation must remain at the bottom")
         print("PASS: image translation keeps physical size, light/dark backgrounds and top-left OCR coordinates; rendered text is recognized by Vision")

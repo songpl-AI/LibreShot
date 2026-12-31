@@ -7,11 +7,7 @@ import Translation
 @main
 struct ToolbarRegressionChecks {
     @MainActor
-    static func main() async throws {
-        if CommandLine.arguments.contains("--capture-corners-only") {
-            try await checkCaptureCorners()
-            return
-        }
+    static func main() {
         if CommandLine.arguments.contains("--selection-bounds-only") {
             checkInitialSelectionBounds()
             return
@@ -20,12 +16,34 @@ struct ToolbarRegressionChecks {
             checkGlobalShortcutRecording()
             return
         }
-        checkGlobalShortcutRecording()
-        checkInitialSelectionBounds()
-        checkEscapeCancellation()
-        checkAutomaticAnnotationSelection()
-        checkCapturePreviewPreservation()
-        try await checkCaptureCorners()
+        let cornersOnly = CommandLine.arguments.contains("--capture-corners-only")
+        if !cornersOnly {
+            checkGlobalShortcutRecording()
+            checkInitialSelectionBounds()
+            checkEscapeCancellation()
+            checkAutomaticAnnotationSelection()
+            checkCapturePreviewPreservation()
+        }
+        // The Swift async CLI entry point can exit successfully while AppKit is
+        // waiting for the OCR child. Keep the event loop alive through the last check.
+        let app = NSApplication.shared
+        Task { @MainActor in
+            do {
+                try await checkCaptureCorners()
+                if !cornersOnly { try await checkRemainingFeatures() }
+                print("PASS: toolbar checks completed")
+                exit(EXIT_SUCCESS)
+            } catch {
+                print("FAIL: \(error)")
+                exit(EXIT_FAILURE)
+            }
+        }
+        app.run()
+        preconditionFailure("Toolbar checks stopped early")
+    }
+
+    @MainActor
+    private static func checkRemainingFeatures() async throws {
         try await checkOCRAndTranslation()
         if #available(macOS 26.0, *) { await checkTranslationLifecycle() }
         try await ImageTranslationChecks.run()
@@ -673,7 +691,7 @@ struct ToolbarRegressionChecks {
             case .rectangle, .ellipse: return (a, CGPoint(x: 250, y: 150))
             case .text, .number: return (a, a.startPoint)
             case .mosaic: return (a, CGPoint(x: 250, y: 225))
-            case .arrow: return (a, CGPoint(x: 250, y: 225))
+            case .arrow, .line: return (a, CGPoint(x: 250, y: 225))
             case .pen, .blur:
                 a.points = [a.startPoint, CGPoint(x: 250, y: 300), CGPoint(x: 350, y: 150)]
                 return (a, a.points[1])
@@ -687,6 +705,7 @@ struct ToolbarRegressionChecks {
             vm.annotations = [a]
             return vm
         }
+        var selectionChecks = 0
         for target in AnnotationType.allCases where target != .pen {
             let (a, point) = fixture(target)
             for tool in AnnotationType.allCases {
@@ -700,6 +719,7 @@ struct ToolbarRegressionChecks {
                 precondition(vm.selectedAnnotationID == a.id && vm.selectedTool == a.type && vm.annotations.count == 1)
                 vm.moveSelectedAnnotation(offset: CGSize(width: 12, height: 9))
                 precondition(vm.annotations[0].startPoint == CGPoint(x: a.startPoint.x + 12, y: a.startPoint.y + 9))
+                selectionChecks += 1
             }
         }
         let (rect, point) = fixture(.rectangle)
@@ -821,7 +841,7 @@ struct ToolbarRegressionChecks {
         blank.reset()
         precondition(!blank.handleAnnotationPressChanged(from: point, to: point))
         blank.clearAnnotationPress()
-        print("PASS: 64 tool/annotation click combinations; direct drawing, drag-out-and-back, visible-stroke hit tests, overlap, text editing, shape movement/16 resize handles and crop priority")
+        print("PASS: \(selectionChecks) tool/annotation click combinations, direct drawing, drag-out-and-back, visible-stroke hit tests, overlap, text editing, shape movement/16 resize handles and crop priority")
     }
 
     @MainActor
